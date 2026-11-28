@@ -74,27 +74,9 @@
 .overview :focus-visible { outline-color: #b8f5e2; }
 
 .overviewHeading {
-  display: flex;
-  align-items: center;
-  gap: 10px 14px;
-  justify-content: space-between;
-}
-
-.overviewHeading h2 {
   font-size: clamp(1.125rem, 2.2vw, 1.375rem);
   font-weight: 630;
   letter-spacing: var(--finance-heading-space);
-}
-
-.testLabel {
-  border: 1px solid rgb(191 242 227 / .42);
-  border-radius: 999px;
-  color: #e4f9f1;
-  flex-shrink: 0;
-  font-size: .6875rem;
-  font-weight: 650;
-  letter-spacing: .04em;
-  padding: 5px 10px;
 }
 
 .currencyBalance {
@@ -453,7 +435,6 @@
 }
 
 @media (max-width: 370px) {
-  .overviewHeading { align-items: flex-start; flex-wrap: wrap; }
   .trackIcon { display: none; }
 }
 

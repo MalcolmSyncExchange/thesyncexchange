@@ -74,10 +74,7 @@ export default async function EarningsPage({ searchParams }: { searchParams: Pro
       </header>
 
       <section className={styles.overview} aria-labelledby="recorded-earnings">
-        <div className={styles.overviewHeading}>
-          <h2 id="recorded-earnings">Recorded earnings</h2>
-          <span className={styles.testLabel}>Test accounting</span>
-        </div>
+        <h2 id="recorded-earnings" className={styles.overviewHeading}>Recorded earnings</h2>
         {overview.state === "limited" ? (
           <div className={styles.noBalance}>
             <strong>All-transaction totals unavailable</strong>

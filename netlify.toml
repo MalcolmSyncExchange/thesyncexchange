@@ -2,3 +2,7 @@
 # Next.js preserves this explicit build value for the preview Functions runtime.
 [context.deploy-preview.environment]
 SYNC_EXCHANGE_PAYMENT_MODE = "test"
+
+# The payout onboarding walkthrough uses its own sandbox credential.
+[context."codex/artist-payout-settings".environment]
+SYNC_EXCHANGE_PAYMENT_MODE = "disabled"

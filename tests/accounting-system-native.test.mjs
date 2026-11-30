@@ -30,6 +30,19 @@ test('native accounting: signed duplicate capture, exclusive worker lease and du
  const out=await Promise.all(services.map(s=>s.query('select finish_financial_provider_job($1,$2,$3,$4) value',[endpoint,job.id,job.token,proof])));assert.ok(out.some(x=>x.rows[0].value.state==='posted'));assert.equal((await db.query("select count(*)::int n from finance_private.journals where economic_key='purchase'")).rows[0].n,1);assert.equal((await db.query('select count(*)::int n from finance_private.provider_effects')).rows[0].n,1);assert.ok(await balanced(db));
  }finally{await Promise.all(services.map(s=>s.end()));}
 },{providerBook:true}));
+test('native accounting: the sandbox payout source joins the signed Checkout receipt to one posted Artist share',()=>fixture(async(db)=>{
+ const f=await providerFixture(db,{matchingPaidReceipt:true});
+ await f.capture(f.event());
+ assert.equal((await f.run()).posted,1);
+ await bind(db,f.c);
+ const args=[ids.a,f.c.order,'master'];
+ const sql='select public.read_sandbox_artist_payout_source($1,$2,$3) as source';
+ const {rows:[row]}=await db.query(sql,args);
+ assert.deepEqual(row.source,{orderId:f.c.order,platformId:'acct_fixture',chargeId:'ch_fixture',chargeBalanceId:'txn_charge',paymentIntentId:'pi_fixture',currency:'USD',grossMinor:'5000',amountMinor:'2400'});
+ await db.exec('set role authenticated');
+ try {await assert.rejects(db.query(sql,args),{code:'42501'});}
+ finally {await db.exec('reset role');}
+},{providerBook:true}));
 test('native accounting: current Auth expiry and MFA isolation deny read and financial mutation without private grants',()=>fixture(async(db,c)=>{
  await db.exec('alter table auth.sessions add column not_after timestamptz');await bind(db,c);const expired=randomUUID();await db.query("insert into auth.sessions(id,user_id,not_after) values($1,$2,clock_timestamp()-interval '1 second')",[expired,ids.a]);const {asActor}=await import('./helpers/artist-baseline-db.mjs');await asActor(db,ids.a,()=>assert.rejects(call(db,'accounting_artist_earnings',[1,20]),/Artist/),'authenticated',expired);
  const actual=await artist(db);assert.equal(actual.orders[0].grossMinor,'5000');await asActor(db,ids.admin,()=>assert.rejects(call(db,'accounting_admin_report',[1,20]),/MFA/),'authenticated',undefined,'aal1');for(const table of ['payee_bindings','payout_requests','payout_events','policy_actions']){const r=await db.query("select has_table_privilege('authenticated',$1,'SELECT') permitted",['finance_private.'+table]);assert.equal(r.rows[0].permitted,false);}

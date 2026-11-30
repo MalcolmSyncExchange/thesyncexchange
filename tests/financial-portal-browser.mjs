@@ -30,24 +30,43 @@ const order={orderId:'11111111-1111-4111-8111-111111111111',currency:'USD',creat
 const report={orders:[order],total:1,page:1,size:20};
 const {EarningsReport}=loadAuthModule('components/finance/earnings-report.tsx',base);
 const {SubscriptionStatus}=loadAuthModule('components/finance/subscription-status.tsx',base);
-const artist=(accountingReport, overview)=>loadAuthModule('app/(app)/artist/earnings/page.tsx',{
+const artist=(accountingReport, overview, sandboxPayout)=>loadAuthModule('app/(app)/artist/earnings/page.tsx',{
  ...base,
  '@/components/finance/earnings-report':{EarningsReport},
  '@/components/finance/subscription-status':{SubscriptionStatus},
  '@/services/finance/reports':{getAccountingReport:async()=>accountingReport},
  '@/services/finance/artist-overview':{getArtistFinancialOverview:async()=>overview},
+ '@/services/finance/sandbox-payout-trace':{getSandboxPayoutTrace:async()=>sandboxPayout??null},
 }).default;
-const artistPage = async (accountingReport=report, state='available') =>
-  artist(accountingReport, {state, totals:state==='available'?artistFinancialTotals(accountingReport.orders):[]})({
+const artistPage = async (accountingReport=report, state='available', sandboxPayout) =>
+  artist(accountingReport, {state, totals:state==='available'?artistFinancialTotals(accountingReport.orders):[]}, sandboxPayout)({
     searchParams:Promise.resolve({page:String(accountingReport.page)}),
   });
 const buyer=history=>loadAuthModule('app/(app)/buyer/billing/page.tsx',{...base,'@/services/auth/session':{requireSession:async role=>assert.equal(role,'buyer')},'@/services/buyer/invoices':{loadBuyerInvoices:async()=>history}}).default;
+const payouts = (status, setup, sandboxBankReady=false) => loadAuthModule('app/(app)/artist/payout-settings/page.tsx', {
+ ...base,
+ './payout-settings.module.css': financeStyles,
+ './actions': { startPayoutSetup: async () => {} },
+ '@/services/auth/session': { requireSession: async role => { assert.equal(role,'artist'); return {id:'fixture'}; } },
+ '@/services/artist/finance': { getArtistFinance: async () => ({payout_email:'payout@fixture.invalid'}) },
+ '@/services/artist/payout-setup': { getPayoutSetup: async () => ({status,sandboxBankReady}) },
+}).default({searchParams:Promise.resolve({setup})});
 const css=readdirSync('.next/static/chunks').filter(p=>p.endsWith('.css')).map(p=>readFileSync('.next/static/chunks/'+p,'utf8')).join('\n');
 const financeCss=readFileSync('components/finance/artist-finances.module.css','utf8');
+const payoutCss=readFileSync('app/(app)/artist/payout-settings/payout-settings.module.css','utf8');
 let browser;try{
  browser=await chromium.launch({headless:true});const page=await browser.newPage();
- for(const [name,element] of [['artist',await artistPage()],['artist-empty',await artistPage({...report,orders:[],total:0})],['artist-limited',await artistPage({...report,total:51},'limited')],['buyer-outage',await buyer({status:'unavailable',invoices:[]})()],['buyer-empty',await buyer({status:'available',invoices:[]})()],['buyer-yen',await buyer({status:'available',invoices:[{id:'in_fixture',date:'2026-11-20T00:00:00Z',amountCents:1200,currency:'JPY',status:'paid',url:null}]})()]]){
-  await page.setContent('<html class="dark"><head><style>'+css+'\n'+financeCss+'</style></head><body style="background:#101418;color:#eef2f5;padding:24px"><main style="max-width:1200px;margin:auto">'+renderToStaticMarkup(element)+'</main></body></html>');
+ for(const [name,element] of [
+  ['artist',await artistPage()],['artist-empty',await artistPage({...report,orders:[],total:0})],['artist-limited',await artistPage({...report,total:51},'limited')],
+  ['artist-linked-payout',await artistPage({...report,total:2,orders:[order,{...order,orderId:'22222222-2222-4222-8222-222222222222',trackTitle:'Different licensing sale'}]},'available',
+    {orderId:order.orderId,status:'paid',amountMinor:'800',currency:'USD',arrivalDate:'2026-11-30'})],
+  ['buyer-outage',await buyer({status:'unavailable',invoices:[]})()],['buyer-empty',await buyer({status:'available',invoices:[]})()],
+  ['buyer-yen',await buyer({status:'available',invoices:[{id:'in_fixture',date:'2026-11-20T00:00:00Z',amountCents:1200,currency:'JPY',status:'paid',url:null}]})()],
+  ['payout-disabled',await payouts('unavailable','returned')],['payout-start',await payouts('action_required')],
+  ['payout-expired',await payouts('action_required','expired')],
+  ['payout-verified',await payouts('setup_complete','returned',true)],
+ ]){
+  await page.setContent('<html class="dark"><head><style>'+css+'\n'+financeCss+'\n'+payoutCss+'</style></head><body style="background:#101418;color:#eef2f5;padding:24px"><main style="max-width:1200px;margin:auto">'+renderToStaticMarkup(element)+'</main></body></html>');
   const body=await page.locator('body').innerText();
   if(name==='artist'){
    assert.match(body,/USD 8.00/);
@@ -65,9 +84,32 @@ let browser;try{
   }
   if(name==='artist-empty'){assert.match(body,/No licensing transactions yet/);assert.match(body,/No recorded earnings/);assert.doesNotMatch(body,/USD 0.00/);}
   if(name==='artist-limited'){assert.match(body,/All-transaction totals unavailable/);assert.doesNotMatch(body,/No recorded earnings/);assert.equal(await page.locator('a[rel="next"]').getAttribute('href'),'?page=2');}
+  if(name==='artist-linked-payout'){
+   await page.locator('summary').filter({hasText:'Different licensing sale'}).click();
+   assert.equal(await page.getByRole('region',{name:'Stripe sandbox payout'}).count(),0);
+   await page.locator('summary').filter({hasText:'Synthetic licensing sale'}).click();
+   const payout=page.getByRole('region',{name:'Stripe sandbox payout'});
+   assert.equal(await payout.getByText('Paid',{exact:true}).isVisible(),true);
+   assert.equal(await payout.getByText('USD 8.00',{exact:true}).isVisible(),true);
+   assert.equal(await payout.getByText(/matched this test bank payout to your share/).isVisible(),true);
+   assert.equal(await page.getByText('Paid to you',{exact:true}).locator('..').innerText(),'Paid to you\nUSD 0.00');
+  }
   if(name==='buyer-outage'){assert.match(body,/temporarily unavailable/);assert.doesNotMatch(body,/No invoices yet/);assert.equal(await page.locator('a[href="/buyer/settings#account-billing"]').count(),1);}
   if(name==='buyer-empty')assert.match(body,/No invoices yet/);
   if(name==='buyer-yen')assert.match(body,/JPY 1,200/);
+  if(name.startsWith('payout-')){
+   assert.equal(await page.getByRole('link',{name:'Finances'}).getAttribute('href'),'/artist/earnings');
+   const bank=page.getByRole('region',{name:'Bank payouts'});
+   assert.ok(await bank.getByText(name==='payout-verified'?'Sandbox ready':'Unavailable',{exact:true}).isVisible());
+   const continueButton=page.getByRole('button',{name:'Continue to Stripe'});
+   if(name==='payout-start'||name==='payout-expired'){
+    assert.equal(await page.getByRole('status').getByText(/expired/).count(),Number(name==='payout-expired'));
+    assert.ok(await continueButton.isVisible());
+   }else{
+    assert.equal(await continueButton.count(),0);
+    assert.equal(await page.getByRole('heading',{name:'Stripe setup is complete'}).count(),Number(name==='payout-verified'));
+   }
+  }
   for(const width of [320,390,1280]){await page.setViewportSize({width,height:1000});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,name+' at '+width);await page.screenshot({path:`${output}/${name}-${width}.png`,fullPage:true});}
  }
  console.log('PASS: actual Artist and Buyer page rendering, outage/empty distinction, currency exponents, gated subscriptions/payouts, statement link, keyboard activity, 320/390/1280px layouts');

@@ -33,6 +33,12 @@ export const fixtureBootstrapSql = `create role anon; create role authenticated;
 export const postgresPgcryptoBootstrapSql = `create schema extensions;
    create extension pgcrypto with schema extensions;`;
 export const nativeCryptoBootstrapSql = postgresPgcryptoBootstrapSql;
+export const retainedRightsSql = () => {
+ const targetSchema=JSON.parse(source('docs/audio-reconstruction/production-schema-evidence.json'));
+ return [targetSchema.functions.find(f=>f.schema==='submission_media'&&f.name==='vm_audit_immutable').definition,
+  ...['20261029023407_artist_master_ownership_rows.sql','20261029032813_artist_structured_rights_and_agreements.sql']
+   .map(name=>source('tests/fixtures/production-rights/'+name))];
+};
 // PGlite cannot load pgcrypto. This explicit SHA-256-only test adapter uses
 // PostgreSQL's real core hash and the hosted signature/schema. Migration calls
 // are never rewritten. Real extension/runtime proof lives in gate-d-concurrency.
@@ -53,7 +59,7 @@ export async function database(target='repository', {seed=true,throughMigration=
  const availableMigrations=readdirSync(new URL('supabase/migrations/',root)).filter(x=>x.endsWith('.sql'));
  if(throughMigration!==null&&!availableMigrations.includes(throughMigration))throw Error('Unknown migration cutoff');
  const db=new PGlite();let rightsRestored=false;
- async function restoreRetainedRights(){if(rightsRestored)return;const targetSchema=JSON.parse(source('docs/audio-reconstruction/production-schema-evidence.json'));await db.exec('create role media_broker_production_login nologin');await db.exec(targetSchema.functions.find(f=>f.schema==='submission_media'&&f.name==='vm_audit_immutable').definition);for(const name of ['20261029023407_artist_master_ownership_rows.sql','20261029032813_artist_structured_rights_and_agreements.sql'])await db.exec(source('tests/fixtures/production-rights/'+name));rightsRestored=true;}
+ async function restoreRetainedRights(){if(rightsRestored)return;await db.exec('create role media_broker_production_login nologin');for(const sql of retainedRightsSql())await db.exec(sql);rightsRestored=true;}
  try {
   await db.exec(`${fixtureBootstrapSql}\n${pgliteDigestFixtureSql}`);
   for(const file of availableMigrations.filter(x=>(throughMigration===null||x<=throughMigration) &&

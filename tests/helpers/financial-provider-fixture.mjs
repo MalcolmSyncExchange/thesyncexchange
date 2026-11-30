@@ -5,8 +5,15 @@ import {call} from './purchase-legal-fixture.mjs';
 import {digest,normalizeProviderEvent,verifyFinancialWebhook} from '../../lib/finance/provider-events.mjs';
 import {runFinancialWorker} from '../../services/finance/worker.mjs';
 export const endpoint='abababab-abab-4bab-8bab-abababababab',credential=digest('sk_test_SYNTHETIC_FINANCE'),secret='whsec_SYNTHETIC_FINANCE',signing=digest(secret);
-export async function providerFixture(db,{paid=true}={}){
- const c=await seedDelivery(db,{paid});
+function fixtureEvent(order,paid,id='evt_providerPaid',type='checkout.session.completed',object=null){
+ return {id,type,created:1700000000,livemode:false,data:{object:object||{id:'cs_test_fixture',livemode:false,client_reference_id:order,payment_intent:'pi_fixture',amount_total:5000,currency:'usd',payment_status:paid?'paid':'unpaid'}}};
+}
+export async function providerFixture(db,{paid=true,matchingPaidReceipt=false}={}){
+ const paidReceipt=matchingPaidReceipt?({order})=>{
+  const event=fixtureEvent(order,paid);
+  return {eventId:event.id,evidenceHash:digest(JSON.stringify(event)),createdAt:new Date(event.created*1000).toISOString()};
+ }:null;
+ const c=await seedDelivery(db,{paid,paidReceipt});
  await db.exec(`update finance_private.capabilities set synthetic_posting_enabled=true,ingestion_enabled=true,worker_enabled=true;
  insert into finance_private.provider_endpoints(id,account,credential_scope,signing_scope,enabled) values('${endpoint}','acct_fixture','${credential}','${signing}',true)`);
  if(!paid)await db.exec(`update orders set stripe_checkout_session_id='cs_test_fixture',stripe_payment_intent_id='pi_fixture' where id='${c.order}'`);
@@ -17,7 +24,7 @@ export async function providerFixture(db,{paid=true}={}){
  const stripe={webhooks:signingClient.webhooks,accounts:{retrieve:read('account',()=>({id:state.account}))},events:{retrieve:read('event',id=>{if(!state.events.has(id))throw Error('SYNTHETIC provider unavailable');return state.events.get(id);})},
  paymentIntents:{retrieve:read('intent',id=>({id,livemode:false,latest_charge:state.charge.id}))},charges:{retrieve:read('charge',()=>state.charge)},refunds:{list:read('refunds',()=>({data:state.refunds,has_more:false}))},
  disputes:{list:read('disputes',()=>({data:state.disputes,has_more:false})),retrieve:read('dispute',id=>state.disputes.find(d=>d.id===id))},balanceTransactions:{retrieve:read('balance',id=>{if(!state.balances.has(id))throw Error('SYNTHETIC missing balance');return state.balances.get(id);})}};
- const event=(id='evt_providerPaid',type='checkout.session.completed',object=null)=>({id,type,created:1700000000,livemode:false,data:{object:object||{id:'cs_test_fixture',livemode:false,client_reference_id:c.order,payment_intent:'pi_fixture',amount_total:5000,currency:'usd',payment_status:paid?'paid':'unpaid'}}});
+ const event=(id,type,object)=>fixtureEvent(c.order,paid,id,type,object);
  const capture=async input=>{state.events.set(input.id,copy(input));const raw=JSON.stringify(input),signature=signingClient.webhooks.generateTestHeaderString({payload:raw,secret});const {summary}=verifyFinancialWebhook(raw,signature,secret,stripe);
   return call(db,'ingest_financial_provider_event',[endpoint,credential,signing,raw,summary]);};
  const claim=()=>call(db,'claim_financial_provider_job',[endpoint,credential]);

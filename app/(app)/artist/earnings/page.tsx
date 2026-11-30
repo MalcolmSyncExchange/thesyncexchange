@@ -7,6 +7,7 @@ import styles from "@/components/finance/artist-finances.module.css";
 import { formatMinor } from "@/lib/finance/accounting.mjs";
 import { getArtistFinancialOverview } from "@/services/finance/artist-overview";
 import { getAccountingReport } from "@/services/finance/reports";
+import { getSandboxPayoutTrace } from "@/services/finance/sandbox-payout-trace";
 
 export const dynamic = "force-dynamic";
 
@@ -56,9 +57,10 @@ function Balance({ amounts }: { amounts: Record<string, string> }) {
 export default async function EarningsPage({ searchParams }: { searchParams: Promise<{ page?: string }> }) {
   const { page: requestedPage } = await searchParams;
   const page = requestedPage && /^[1-9][0-9]{0,3}$/.test(requestedPage) ? Number(requestedPage) : 1;
-  const [report, overview] = await Promise.all([
+  const [report, overview, sandboxPayout] = await Promise.all([
     getAccountingReport("artist", page),
     getArtistFinancialOverview(),
+    getSandboxPayoutTrace(),
   ]);
 
   return (
@@ -100,7 +102,7 @@ export default async function EarningsPage({ searchParams }: { searchParams: Pro
         <p><strong>Payouts and withdrawals are unavailable.</strong> Test activity does not move money to your bank.</p>
       </aside>
 
-      <EarningsReport report={report} />
+      <EarningsReport report={report} sandboxPayout={sandboxPayout ?? undefined} />
 
       <SubscriptionStatus />
     </div>

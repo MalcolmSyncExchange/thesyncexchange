@@ -5,6 +5,7 @@ import {database,asActor,ids,quote} from './helpers/artist-baseline-db.mjs';
 import {providerFixture,endpoint,credential,secret,signing} from './helpers/financial-provider-fixture.mjs';
 import {call} from './helpers/purchase-legal-fixture.mjs';
 import {beginDownload} from './helpers/secure-delivery-fixture.mjs';
+import {bind} from './helpers/accounting-fixture.mjs';
 import {normalizeProviderEvent,verifyFinancialWebhook} from '../lib/finance/provider-events.mjs';
 import {authorizeFinancialWorker} from '../lib/finance/worker-auth.mjs';
 import {readProviderEvidence} from '../services/finance/provider-reader.mjs';
@@ -37,6 +38,35 @@ test('signature plus provider account/API evidence posts exactly original earnin
  assert.equal(await bal(db,f.c.order,'clearing'),4850n);assert.equal(await bal(db,f.c.order,'processor_fees'),150n);assert.equal(await bal(db,f.c.order,'platform_revenue'),-1000n);assert.equal(await bal(db,f.c.order,'payable:master'),-2400n);
  const r=await report(db,f.c.order);assert.equal(r.matched,true);assert.deepEqual(r.issues,[]);assert.equal((await beginDownload(f.c)).allowed,true);
  assert.equal(await count(db,'provider_reconciliations'),1);await balanced(db);
+}));
+test('sandbox payout source requires the bound Artist and an unreversed, exactly matched paid sale',()=>fixture(async db=>{
+ const f=await providerFixture(db,{matchingPaidReceipt:true});
+ const read=(artist=ids.a,party='master')=>asActor(db,null,()=>call(db,'read_sandbox_artist_payout_source',[artist,f.c.order,party]),'service_role');
+ const event=f.event();
+ assert.equal(await read(),null);
+ assert.equal((await f.capture(event)).state,'pending');
+ assert.equal((await f.run()).posted,1);
+ assert.equal(await read(),null);
+ await bind(db,f.c);
+ const source={orderId:f.c.order,platformId:'acct_fixture',chargeId:'ch_fixture',chargeBalanceId:'txn_charge',paymentIntentId:'pi_fixture',currency:'USD',grossMinor:'5000',amountMinor:'2400'};
+ assert.deepEqual(await read(),source);
+ assert.equal((await f.capture(f.event('evt_chargeAlso','charge.succeeded',f.state.charge))).state,'pending');
+ assert.equal((await f.run()).posted,1);
+ assert.deepEqual(await read(),source);
+ await assert.rejects(asActor(db,ids.a,()=>call(db,'read_sandbox_artist_payout_source',[ids.a,f.c.order,'master'])),/permission denied/);
+ assert.equal(await read(ids.b),null);
+ assert.equal(await read(ids.a,'publishing'),null);
+ const earlyRefund=f.event('evt_refund','charge.refunded',{...f.state.charge,amount_refunded:1000});
+ // Signed intake can precede a visible canonical order binding. The later
+ // source request must still see the retained adverse event without a hold.
+ await db.query('update orders set stripe_payment_intent_id=null where id=$1',[f.c.order]);
+ assert.equal((await f.capture(earlyRefund)).state,'pending');
+ await db.query("update orders set stripe_payment_intent_id='pi_fixture' where id=$1",[f.c.order]);
+ await assert.rejects(read(),/Authenticated adverse financial evidence requires review/);
+ assert.equal((await f.refund(1000)).duplicate,true);
+ assert.equal(await read(),null);
+ assert.equal((await f.run()).posted,1);
+ assert.equal(await read(),null);
 }));
 test('duplicate delivery and different events for the same balance transaction never duplicate earnings or fees',()=>fixture(async db=>{
  const f=await providerFixture(db),e=f.event();await f.capture(e);await f.run();assert.equal((await f.capture(e)).duplicate,true);

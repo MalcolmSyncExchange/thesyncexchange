@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { fixtureBootstrapSql, seedDatabase, ids, quote } from './artist-baseline-db.mjs';
+import { fixtureBootstrapSql, retainedRightsSql, seedDatabase, ids, quote } from './artist-baseline-db.mjs';
 export { ids, quote };
 export const root = new URL('../../', import.meta.url);
 export const migrations = readdirSync(new URL('supabase/migrations/',root)).filter(x=>x.endsWith('.sql')).sort();
@@ -72,7 +72,13 @@ export async function fixture({apply=true,seed=true,storage=true}={}) {
   `);
   if(apply) for(const m of foundation) await db.install(source('supabase/migrations/'+m));
   if(apply&&storage) await db.setup();
-  if(apply) for(const m of migrations.filter(x=>x>foundation.at(-1))) await db.install(source('supabase/migrations/'+m));
+  if(apply) for(const m of migrations.filter(x=>x>foundation.at(-1))) {
+   if(m==='20261120185517_guided_rights_submission_confirmation.sql') {
+    await db.exec("do $$ begin if not exists(select 1 from pg_roles where rolname='media_broker_production_login') then create role media_broker_production_login nologin; end if; end $$;");
+    for(const sql of retainedRightsSql()) await db.install(sql);
+   }
+   await db.install(source('supabase/migrations/'+m));
+  }
   if(seed) await seedDatabase(db);
   return db;
  } catch(e) {await db.close();throw e;}

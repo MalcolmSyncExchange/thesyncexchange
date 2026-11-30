@@ -56,6 +56,11 @@ function getPilot(artistId: string): Pilot | null {
   }
 }
 
+export function getPayoutPilotScope(artistId: string) {
+  const pilot = getPilot(artistId);
+  return pilot && { platformId: pilot.platform, recipientId: pilot.recipient };
+}
+
 const apiVersion = "2026-11-18.endive";
 
 async function stripeRequest(pilot: Pilot, path: string, body?: URLSearchParams): Promise<unknown> {

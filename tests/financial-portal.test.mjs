@@ -167,6 +167,75 @@ test('provider transfer state and requirements determine status, and unsafe or s
   }
 });
 
+test('sandbox payout trace acquires privileged evidence only for the active pilot Artist and uses account-scoped reads', async () => {
+  const orderId = '33333333-3333-4333-8333-333333333333';
+  const platformId = 'acct_FixturePlatform';
+  const config = {
+    TSE_PAYOUT_PROOF_ENABLED: 'true', TSE_PAYOUT_PILOT_ARTIST_ID: pilotArtist,
+    TSE_PAYOUT_PROOF_ORDER_ID: orderId, TSE_PAYOUT_PROOF_PARTY_ID: 'master',
+    TSE_PAYOUT_PROOF_TRANSFER_ID: 'tr_Fixture', TSE_PAYOUT_PROOF_PAYOUT_ID: 'po_Fixture',
+    TSE_PAYOUT_PROOF_BANK_ACCOUNT_ID: 'ba_Fixture', TSE_PAYOUT_PROOF_STRIPE_KEY: 'rk_test_Fixture',
+  };
+  const source = { orderId, platformId, chargeId: 'ch_Fixture', chargeBalanceId: 'txn_Charge', paymentIntentId: 'pi_Fixture', currency: 'USD', grossMinor: '5000', amountMinor: '2400' };
+  function load({ enabled = 'true', gated = true, active = true, actor = pilotArtist, data = source } = {}) {
+    const calls = [];
+    const { getSandboxPayoutTrace } = loadAuthModule('services/finance/sandbox-payout-trace.ts', {
+      'server-only': {}, zod: { z },
+      '@/services/artist/payout-setup': { getPayoutPilotScope: () => gated ? { platformId, recipientId: pilotAccount } : null },
+      '@/services/auth/authorization': { async requireAccountScope(role, expected) {
+        assert.equal(role, 'artist');
+        if (actor !== expected) throw new Error('Wrong Artist');
+        return { user: { id: actor }, supabase: { rpc() { return { abortSignal: async () => ({ data: active }) }; } } };
+      } },
+      '@/services/supabase/admin': { createAdminSupabaseClient() {
+        calls.push('source');
+        return { rpc(name, args) {
+          assert.equal(name, 'read_sandbox_artist_payout_source');
+          assert.equal(args.p_artist, pilotArtist);
+          assert.equal(args.p_order, orderId);
+          assert.equal(args.p_party, 'master');
+          return { abortSignal: async () => ({ data }) };
+        } };
+      } },
+      '@/lib/finance/stripe-sandbox-payout-proof': { verifyStripeSandboxPayout(expected, evidence) {
+        assert.equal(expected.amountMinor, '2400');
+        assert.equal(expected.recipientId, pilotAccount);
+        assert.equal(expected.chargeBalanceId, 'txn_Charge');
+        assert.equal(expected.bankAccountId, 'ba_Fixture');
+        assert.equal(evidence.payoutDebit.internal, true);
+        return { status: 'paid', amountMinor: '2400', currency: 'USD' };
+      } },
+    }, { process: { env: { ...config, TSE_PAYOUT_PROOF_ENABLED: enabled } }, async fetch(url, options) {
+      const path = new URL(url);
+      assert.equal(path.origin, 'https://api.stripe.com');
+      assert.equal(options.redirect, 'error');
+      assert.equal(options.method, 'GET');
+      assert.equal(options.headers.Authorization, 'Bearer rk_test_Fixture');
+      const connected = path.pathname.startsWith('/v1/payouts/') || path.pathname.startsWith('/v1/balance_transactions');
+      assert.equal(options.headers['Stripe-Account'], connected ? pilotAccount : undefined);
+      calls.push(path.pathname + path.search);
+      if (path.pathname === '/v1/account') return Response.json({ object: 'account', id: platformId });
+      if (path.pathname === '/v1/payouts/po_Fixture') return Response.json({ status: 'paid', reconciliation_status: 'completed', balance_transaction: 'txn_Fixture' });
+      return Response.json({ internal: true });
+    } });
+    return { getSandboxPayoutTrace, calls };
+  }
+
+  for (const settings of [{ enabled: 'false' }, { gated: false }, { active: false }, { actor: otherArtist }]) {
+    const trace = load(settings);
+    assert.equal(await trace.getSandboxPayoutTrace(), null);
+    assert.equal(trace.calls.length, 0);
+  }
+  const wrongSource = load({ data: { ...source, platformId: 'acct_Other' } });
+  assert.equal(await wrongSource.getSandboxPayoutTrace(), null);
+  assert.deepEqual(wrongSource.calls, ['source']);
+  const valid = load();
+  assert.equal(JSON.stringify(await valid.getSandboxPayoutTrace()), JSON.stringify({ orderId, status: 'paid', amountMinor: '2400', currency: 'USD' }));
+  assert.equal(valid.calls.length, 7);
+  assert.ok(valid.calls.includes('/v1/balance_transactions?payout=po_Fixture&limit=3'));
+  assert.ok(valid.calls.includes('/v1/balance_transactions/txn_Fixture'));
+});
+
 test('payout setup action rechecks the artist and consumes no client-supplied account or return URL', async () => {
   const verified = [];
   const seen = [];

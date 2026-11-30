@@ -4,6 +4,7 @@ import { ArrowDownToLine, ArrowDownUp, ArrowRight, ChevronDown, ChevronLeft, Che
 import { formatMinor } from "@/lib/finance/accounting.mjs";
 import { artistFinancialTotals } from "@/lib/finance/portal.mjs";
 import type { AccountingOrder, AccountingReport, Allocation, Payout } from "@/services/finance/reports";
+import type { SandboxPayoutTrace } from "@/services/finance/sandbox-payout-trace";
 import styles from "./artist-finances.module.css";
 
 const holdLabels: Record<string, string> = {
@@ -26,6 +27,16 @@ const payoutLabels: Record<string, string> = {
   simulated_completed: "Simulation complete",
   reversed: "Reversed",
   canceled: "Canceled",
+};
+
+const sandboxPayoutLabels: Record<SandboxPayoutTrace["status"], string> = {
+  pending: "Pending",
+  in_transit: "In transit",
+  paid: "Paid",
+  failed: "Failed",
+  canceled: "Canceled",
+  reconciling: "Matching to this sale",
+  unverified: "Status could not be verified",
 };
 
 const dateFormatter = new Intl.DateTimeFormat("en-US", {
@@ -116,7 +127,29 @@ function PayoutRecord({ payout }: { payout: Payout }) {
   );
 }
 
-function Transaction({ order }: { order: AccountingOrder }) {
+function SandboxPayout({ payout }: { payout: SandboxPayoutTrace }) {
+  return (
+    <section className={styles.detailSection} aria-label="Stripe sandbox payout">
+      <h3>Stripe sandbox payout</h3>
+      <dl className={styles.detailAmounts}>
+        <div><dt>Status</dt><dd>{sandboxPayoutLabels[payout.status]}</dd></div>
+        {payout.amountMinor && payout.currency && (
+          <div><dt>Test payout amount</dt><dd>{formatMinor(payout.amountMinor, payout.currency)}</dd></div>
+        )}
+        {payout.arrivalDate && (
+          <div><dt>Stripe’s estimated arrival</dt><dd><RecordedDate value={payout.arrivalDate} /></dd></div>
+        )}
+      </dl>
+      <p className={styles.allocationNote}>
+        {payout.status === "paid" ? "Stripe matched this test bank payout to your share of this sale." :
+          payout.status === "unverified" ? "The payout could not be matched to this sale." :
+            "Stripe reported this sandbox status. The link to your share of this sale is still unverified."}
+      </p>
+    </section>
+  );
+}
+
+function Transaction({ order, sandboxPayout }: { order: AccountingOrder; sandboxPayout?: SandboxPayoutTrace }) {
   const attributed = order.allocations.some(allocation => allocation.attributedToYou === true);
   const totals = attributed ? artistFinancialTotals([order])[0] : null;
   const amount = totals
@@ -177,6 +210,7 @@ function Transaction({ order }: { order: AccountingOrder }) {
               </div>
             </section>
           )}
+          {attributed && order.paidEvidence && sandboxPayout?.orderId === order.orderId && <SandboxPayout payout={sandboxPayout} />}
           <dl className={styles.references}>
             <div><dt>Transaction ID</dt><dd>{order.orderId}</dd></div>
             <div><dt>Recorded time</dt><dd><RecordedDate value={order.createdAt} includeTime /></dd></div>
@@ -188,7 +222,7 @@ function Transaction({ order }: { order: AccountingOrder }) {
   );
 }
 
-export function EarningsReport({ report }: { report: AccountingReport }) {
+export function EarningsReport({ report, sandboxPayout }: { report: AccountingReport; sandboxPayout?: SandboxPayoutTrace }) {
   const { orders, page, size, total } = report;
   const hasNext = page * size < total;
   const hasPrevious = page > 1;
@@ -218,7 +252,7 @@ export function EarningsReport({ report }: { report: AccountingReport }) {
             <span>Track</span><span>Recorded</span><span>Payment</span><span>Amount</span><span />
           </div>
           <ul className={styles.transactionList}>
-            {orders.map(order => <Transaction key={order.orderId} order={order} />)}
+            {orders.map(order => <Transaction key={order.orderId} order={order} sandboxPayout={sandboxPayout} />)}
           </ul>
         </>
       ) : (

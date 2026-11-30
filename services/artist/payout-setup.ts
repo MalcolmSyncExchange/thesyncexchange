@@ -58,15 +58,15 @@ function getPilot(artistId: string): Pilot | null {
 
 const apiVersion = "2026-11-18.endive";
 
-async function stripeRequest(pilot: Pilot, path: string, body?: object): Promise<unknown> {
+async function stripeRequest(pilot: Pilot, path: string, body?: URLSearchParams): Promise<unknown> {
   const response = await fetch(`https://api.stripe.com${path}`, {
     method: body ? "POST" : "GET",
     headers: {
       Authorization: `Bearer ${pilot.secret}`,
       "Stripe-Version": apiVersion,
-      ...(body ? { "Content-Type": "application/json" } : {}),
+      ...(body ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
     },
-    body: body ? JSON.stringify(body) : undefined,
+    body,
     cache: "no-store",
     redirect: "error",
     signal: AbortSignal.timeout(5000),
@@ -146,10 +146,8 @@ export async function getPayoutSetup(artistId: string): Promise<PayoutSetup> {
 }
 
 const linkSchema = z.object({
-  object: z.literal("v2.core.account_link"),
-  account: z.string(),
-  livemode: z.literal(false),
-  expires_at: z.string(),
+  object: z.literal("account_link"),
+  expires_at: z.number().int().positive(),
   url: z.string(),
 });
 
@@ -157,21 +155,17 @@ export async function createPayoutSetupLink(artistId: string): Promise<string | 
   try {
     const pilot = getPilot(artistId);
     if (!pilot || !(await hasActiveArtistSession(artistId)) || (await readRecipient(pilot)).status !== "action_required") return null;
-    const link = linkSchema.parse(await stripeRequest(pilot, "/v2/core/account_links", {
+    // The v1 endpoint supports a dedicated Account Links grant for this v2 Express recipient.
+    const link = linkSchema.parse(await stripeRequest(pilot, "/v1/account_links", new URLSearchParams({
       account: pilot.recipient,
-      use_case: {
-        type: "account_onboarding",
-        account_onboarding: {
-          configurations: ["recipient"],
-          refresh_url: `${pilot.origin}${payoutSettingsPath}?setup=expired`,
-          return_url: `${pilot.origin}${payoutSettingsPath}?setup=returned`,
-        },
-      },
-    }));
+      type: "account_onboarding",
+      refresh_url: `${pilot.origin}${payoutSettingsPath}?setup=expired`,
+      return_url: `${pilot.origin}${payoutSettingsPath}?setup=returned`,
+    })));
     const url = new URL(link.url);
-    if (link.account !== pilot.recipient || !(Date.parse(link.expires_at) > Date.now()) ||
-        url.origin !== "https://accounts.stripe.com" || url.username || url.password ||
-        url.pathname !== `/r/${pilot.recipient}`) {
+    const expressLink = new RegExp(`^/setup/e/${pilot.recipient}/[A-Za-z0-9_-]+$`);
+    if (link.expires_at <= Date.now() / 1000 || url.origin !== "https://connect.stripe.com" ||
+        url.username || url.password || url.search || url.hash || !expressLink.test(url.pathname)) {
       return null;
     }
     return url.href;

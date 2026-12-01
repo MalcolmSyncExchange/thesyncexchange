@@ -15,12 +15,12 @@ import styles from "./artist-workspace-shell.module.css";
 
 const artistNavigation = [
   { href: "/artist/dashboard", label: "Overview", icon: Home },
-  { href: "/artist/catalog", label: "My catalog", icon: Music2 },
-  { href: "/artist/submit", label: "Submit music", icon: Upload },
-  { href: "/artist/rights-holders", label: "Rights holders", icon: Users },
-  { href: "/artist/licenses", label: "Licensing activity", icon: ReceiptText },
+  { href: "/artist/catalog", label: "My Catalog", icon: Music2 },
+  { href: "/artist/submit", label: "Submit Music", icon: Upload },
+  { href: "/artist/rights-holders", label: "Rights Holders", icon: Users },
+  { href: "/artist/licenses", label: "Licensing Activity", icon: ReceiptText },
   { href: "/artist/earnings", label: "Finances", icon: CreditCard },
-  { href: "/artist/payout-settings", label: "Payout settings", icon: CreditCard }
+  { href: "/artist/payout-settings", label: "Payout Settings", icon: CreditCard }
 ];
 
 const buyerNavigation = [
@@ -49,7 +49,10 @@ function Navigation({ pathname, onNavigate, kind }: { pathname: string; onNaviga
 function AccountLinks({ pathname, onNavigate, kind }: { pathname: string; onNavigate: () => void; kind: WorkspaceKind }) {
     return <div className={styles.accountLinks}>
       {kind === "artist" ? <Link href="/artist/profile" onClick={onNavigate} aria-current={pathname === "/artist/profile" ? "page" : undefined}><UserRound aria-hidden="true" size={20} />Profile</Link> : null}
-      <Link href="/account/security" onClick={onNavigate}><Settings aria-hidden="true" size={20} />Account security</Link>
+      <Link href={kind === "artist" ? "/artist/account-security" : "/account/security"} onClick={onNavigate}
+        aria-current={kind === "artist" && pathname === "/artist/account-security" ? "page" : undefined}>
+        <Settings aria-hidden="true" size={20} />{kind === "artist" ? "Account Security" : "Account security"}
+      </Link>
       <form action={logoutAction}><button type="submit"><LogOut aria-hidden="true" size={20} />Log out</button></form>
     </div>;
   }
@@ -60,7 +63,7 @@ function WorkspaceShell({ user, children, kind }: { user: Pick<SessionUser, "ful
   const [menuOpen, setMenuOpen] = useState(false);
   const initials = user.fullName.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join("");
   const closeMenu = () => setMenuOpen(false);
-  return <div className={styles.shell}>
+  return <div className={styles.shell} data-workspace={kind}>
     <a href={`#${kind}-main`} className={styles.skipLink}>Skip to content</a>
     <aside className={styles.sidebar}>
       <Link href="/" className={styles.logo}><BrandLogo priority /></Link>
@@ -72,7 +75,7 @@ function WorkspaceShell({ user, children, kind }: { user: Pick<SessionUser, "ful
         <Dialog.Root open={menuOpen} onOpenChange={setMenuOpen}>
           <Dialog.Trigger className={styles.menuButton} aria-label={`Open ${kind} navigation`}><Menu aria-hidden="true" /></Dialog.Trigger>
           <Dialog.Overlay className={styles.overlay} />
-          <Dialog.Content className={styles.mobileMenu} aria-describedby={undefined}>
+          <Dialog.Content data-workspace={kind} className={styles.mobileMenu} aria-describedby={undefined}>
             <div className={styles.mobileMenuHeading}><Dialog.Title>{label}</Dialog.Title><Dialog.Close className={styles.iconButton} aria-label={`Close ${kind} navigation`}><X aria-hidden="true" /></Dialog.Close></div>
             <Navigation pathname={pathname} onNavigate={closeMenu} kind={kind} />
             <AccountLinks pathname={pathname} onNavigate={closeMenu} kind={kind} />
@@ -87,14 +90,16 @@ function WorkspaceShell({ user, children, kind }: { user: Pick<SessionUser, "ful
             <span className={styles.name}>{user.fullName}</span>
           </DropdownMenu.Trigger>
           <DropdownMenu.Portal>
-            <DropdownMenu.Content align="end" sideOffset={10} collisionPadding={12} className={styles.accountMenu}>
+            <DropdownMenu.Content data-workspace={kind} align="end" sideOffset={10} collisionPadding={12} className={styles.accountMenu}>
               <DropdownMenu.Label className={styles.accountMenuLabel}>{label}</DropdownMenu.Label>
               <DropdownMenu.Item asChild><Link href={`/${kind}/dashboard`}>Dashboard</Link></DropdownMenu.Item>
               <DropdownMenu.Item asChild><Link href={kind === "artist" ? "/artist/profile" : "/buyer/settings#account-profile"}>Profile</Link></DropdownMenu.Item>
-              <DropdownMenu.Item asChild><Link href={kind === "artist" ? "/artist/payout-settings" : "/buyer/settings"}>{kind === "artist" ? "Payout settings" : "Settings"}</Link></DropdownMenu.Item>
-              <DropdownMenu.Item asChild><Link href={kind === "artist" ? "/artist/catalog" : "/buyer/orders"}>{kind === "artist" ? "Catalog" : "My Purchases"}</Link></DropdownMenu.Item>
+              <DropdownMenu.Item asChild><Link href={kind === "artist" ? "/artist/payout-settings" : "/buyer/settings"}>{kind === "artist" ? "Payout Settings" : "Settings"}</Link></DropdownMenu.Item>
+              <DropdownMenu.Item asChild><Link href={kind === "artist" ? "/artist/catalog" : "/buyer/orders"}>{kind === "artist" ? "My Catalog" : "My Purchases"}</Link></DropdownMenu.Item>
               {kind === "buyer" ? <DropdownMenu.Item asChild><Link href="/buyer/settings#account-notifications">Notification preferences</Link></DropdownMenu.Item> : null}
-              <DropdownMenu.Item asChild><Link href="/account/security">Account security</Link></DropdownMenu.Item>
+              <DropdownMenu.Item asChild><Link href={kind === "artist" ? "/artist/account-security" : "/account/security"}>
+                {kind === "artist" ? "Account Security" : "Account security"}
+              </Link></DropdownMenu.Item>
               <DropdownMenu.Item asChild><Link href="/account/support">Support and disputes</Link></DropdownMenu.Item>
               <DropdownMenu.Separator className={styles.accountMenuSeparator} />
               <form action={logoutAction}>

@@ -27,7 +27,7 @@ export function loadAuthModule(path,modules,extra={}){
 }
 export function authHarness(options={}){
  const authUser=options.user===undefined?{id:userId,email:'user@fixture.invalid',user_metadata:{full_name:'Fixture',role:options.metadataRole},factors:options.factors||[]}:options.user;
- const state={calls:[],writes:[],events:[],rows:new Map(),cookieValues:new Map(Object.entries(options.cookies||{})),refreshes:0};
+ const state={calls:[],profileReads:[],writes:[],events:[],rows:new Map(),cookieValues:new Map(Object.entries(options.cookies||{})),refreshes:0};
  const profile=options.profile===undefined?{id:userId,email:'user@fixture.invalid',role:options.role??'buyer',full_name:'Fixture',onboarding_step:'complete',onboarding_completed_at:'2026-01-01'}:options.profile;
  if(profile)state.rows.set(profile.id,structuredClone(profile));
  const cookieStore={getAll:()=>Array.from(state.cookieValues,([name,value])=>({name,value})),get:name=>state.cookieValues.has(name)?{name,value:state.cookieValues.get(name)}:undefined,set:(name,value)=>state.cookieValues.set(name,value),delete:name=>state.cookieValues.delete(name)};
@@ -52,7 +52,7 @@ export function authHarness(options={}){
    verify:async args=>{state.calls.push('verify');if(options.verifyFails)return fail();options.aal='aal2';const factor=authUser?.factors.find(f=>f.id===args.factorId);if(factor)factor.status='verified';return {data:{},error:null};}
   }
  },rpc:async name=>{if(name==='sec_registration_open')return{data:!options.registrationPaused,error:options.registrationUnavailable?{code:'08006'}:null};if(name!=='auth_session_is_active')throw Error('Unexpected RPC');return {data:!options.revoked,error:null};},from(table){let mutation=null;const filters=new Map();
-  const result=async()=>{if(table!=='user_profiles')return {data:options.hasProfile===false?null:{id:'domain-profile'},error:null};if(options.profileReadError)return {data:null,error:{code:'PRIVATE_READ_ERROR'}};
+  const result=async()=>{state.profileReads.push(table);if(table!=='user_profiles')return {data:options.hasProfile===false?null:{id:'domain-profile'},error:null};if(options.profileReadError)return {data:null,error:{code:'PRIVATE_READ_ERROR'}};
    const id=filters.get('id')||userId,row=state.rows.get(id)||null;
    if(mutation){if(options.profileWriteFails)return {data:null,error:{code:'PRIVATE_WRITE_ERROR'}};if(!row||[...filters].some(([key,value])=>row[key]!==value))return {data:null,error:null};Object.assign(row,mutation);state.writes.push(structuredClone(mutation));}
    return {data:row?structuredClone(row):null,error:null};};

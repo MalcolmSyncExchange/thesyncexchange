@@ -35,7 +35,7 @@ test('denied, expired/revoked or failed permission checks never become a financi
 test('post-login routing preserves the direct finance URL only for the correct role',()=>{
  const {session}=authHarness();const path='/admin/accounting?page=2';
  assert.equal(session.resolvePostLoginRedirect({role:'admin',onboardingComplete:true},path),path);
- assert.equal(session.resolvePostLoginRedirect({role:'artist',onboardingComplete:true},path),'/dashboard/artist');
+ assert.equal(session.resolvePostLoginRedirect({role:'artist',onboardingComplete:true},path),'/artist/dashboard');
  assert.equal(session.resolvePostLoginRedirect({role:'buyer',onboardingComplete:true},path),'/dashboard/buyer');
  assert.equal(session.resolvePostLoginRedirect({role:'admin',onboardingComplete:true},'https://attacker.invalid/admin/accounting'),'/dashboard/admin');
 });

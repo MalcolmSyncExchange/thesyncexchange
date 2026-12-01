@@ -56,3 +56,16 @@
   .main { padding: 28px 18px; }
 }
 @media (max-width: 600px) { .name { display: none; } }
+
+:is(.shell, .mobileMenu)[data-workspace="artist"] .navigation a,
+:is(.shell, .mobileMenu)[data-workspace="artist"] .accountLinks a,
+.accountMenu[data-workspace="artist"] [role="menuitem"] {
+  color: hsl(var(--foreground) / .88);
+  font-weight: 650;
+}
+:is(.shell, .mobileMenu)[data-workspace="artist"] .navigation a[aria-current="page"],
+:is(.shell, .mobileMenu)[data-workspace="artist"] .accountLinks a[aria-current="page"] {
+  color: hsl(var(--foreground));
+  font-weight: 730;
+}
+.mobileMenu[data-workspace="artist"] :is(a, button):focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; }

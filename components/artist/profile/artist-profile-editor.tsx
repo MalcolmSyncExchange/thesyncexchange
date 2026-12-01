@@ -1,34 +1,246 @@
-import Link from "next/link";
 import Image from "next/image";
-import type { ArtistOnboardingValues } from "@/services/auth/onboarding";
-import { saveArtistProfileAction } from "@/services/auth/actions";
-import { ArtistIdentityFields, ArtistDeclarationFields, ArtistNoticeField } from "./artist-account-fields";
+import Link from "next/link";
+import {
+  ArrowUpRight,
+  CheckCircle2,
+  CircleAlert,
+  CircleHelp,
+  Eye,
+  FileCheck2,
+  Globe2,
+  Link2,
+  LockKeyhole,
+  Music2,
+  UserRound,
+  type LucideIcon,
+} from "lucide-react";
+import type { ReactNode } from "react";
+
+import { ArtistInfo } from "@/components/artist/artist-info";
 import { FormSubmitButton } from "@/components/forms/form-submit-button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { saveArtistProfileAction } from "@/services/auth/actions";
+import type { ArtistOnboardingValues } from "@/services/auth/onboarding";
+import { ArtistIdentityFields, ArtistDeclarationFields, ArtistNoticeField } from "./artist-account-fields";
+import styles from "./artist-profile-editor.module.css";
 
-export function ArtistProfileEditor({ values, error, saved }: { values: ArtistOnboardingValues; error?: string; saved?: boolean }) {
-  return <div className="max-w-4xl space-y-6">
-    <header className="space-y-3"><p className="text-sm uppercase tracking-widest text-muted-foreground">Artist account</p><h1 className="text-3xl font-semibold">Your artist profile</h1><p className="text-muted-foreground">Update your public presentation and private account preparation. Saved changes appear in Artist Desk; catalog rights approvals remain separate.</p><div className="flex flex-wrap gap-4 text-sm"><a className="underline" href="/artist/profile/preview">Open Buyer Preview</a><Link className="underline" href="/account/security">Account Security</Link><Link className="underline" href="/artist/payout-settings">Payout status</Link></div></header>
-    {error ? <p role="alert" className="rounded-md border border-destructive p-4 text-destructive">{error}</p> : null}
-    {saved ? <p role="status" className="rounded-md border border-accent p-4">Profile saved. Artist Desk and Buyer Preview now use the saved public details.</p> : null}
-    <form action={saveArtistProfileAction} className="space-y-8">
-      <input type="hidden" name="onboardingVersion" value={values.onboardingVersion} />
-      <fieldset className="space-y-5 rounded-lg border border-border p-5"><legend className="px-2 font-semibold">Public artist presentation</legend>
-        <p className="text-sm text-muted-foreground">Buyers see your artist name, biography, public location, image and links. Your account display name stays in your workspace.</p>
-        <div className="grid gap-5 md:grid-cols-2"><div className="space-y-2"><Label htmlFor="fullName">Account display name</Label><Input id="fullName" name="fullName" minLength={2} maxLength={120} defaultValue={values.fullName} required /></div><div className="space-y-2"><Label htmlFor="artistName">Artist or stage name</Label><Input id="artistName" name="artistName" minLength={2} maxLength={120} defaultValue={values.artistName} required /></div></div>
-        <div className="space-y-2"><Label htmlFor="bio">Bio</Label><Textarea id="bio" name="bio" minLength={24} maxLength={5000} defaultValue={values.bio} required rows={6} /></div>
-        <div className="space-y-2"><Label htmlFor="location">Public location</Label><Input id="location" name="location" minLength={2} maxLength={120} defaultValue={values.location} required /></div>
-        <div className="grid gap-5 md:grid-cols-2">{[["website","Website"],["instagram","Instagram"],["spotify","Spotify"],["youtube","YouTube"]].map(([key,label]) => <div key={key} className="space-y-2"><Label htmlFor={key}>{label} (optional)</Label><Input id={key} name={key} type={key === "instagram" ? "text" : "url"} maxLength={key === "instagram" ? 120 : 2048} defaultValue={values[key as "website" | "instagram" | "spotify" | "youtube"]} /></div>)}</div>
-        {values.avatarUrl ? <Image unoptimized src={values.avatarUrl} width={96} height={96} alt="Current artist profile" className="rounded-full object-cover" /> : null}
-        <div className="space-y-2"><Label htmlFor="avatarFile">Replace profile image (optional)</Label><Input id="avatarFile" name="avatarFile" type="file" accept=".jpg,.jpeg,.png,.webp" /><p className="text-xs text-muted-foreground">Static JPEG, PNG or WebP; up to 10 MiB and 16 megapixels. Images are decoded and normalized before storage.</p></div>
-        {values.avatarPath ? <label className="flex gap-3 text-sm"><input type="checkbox" name="removeAvatar" />Remove current image (leave upload blank)</label> : null}
-        <div className="space-y-2"><Label htmlFor="defaultLicensingPreferences">Licensing preferences (optional, internal)</Label><Textarea id="defaultLicensingPreferences" name="defaultLicensingPreferences" maxLength={3000} defaultValue={values.defaultLicensingPreferences} /></div>
-      </fieldset>
-      <ArtistIdentityFields values={values} /><ArtistDeclarationFields values={values} /><ArtistNoticeField accepted={values.noticeAccepted} />
-      <p className="text-sm text-muted-foreground">Changes are saved together when you submit. If another tab changes this account first, reload to review the latest saved version.</p>
-      <FormSubmitButton pendingLabel="Saving profile...">Save profile changes</FormSubmitButton>
-    </form>
-  </div>;
+const sections = [
+  { id: "public-profile", title: "Public profile", icon: Globe2 },
+  { id: "public-links", title: "Public links", icon: Link2 },
+  { id: "private-account", title: "Private account", icon: LockKeyhole },
+  { id: "rights-declarations", title: "Rights declarations", icon: Music2 },
+  { id: "account-acknowledgment", title: "Account acknowledgment", icon: FileCheck2 },
+] as const;
+
+const publicLinks = [
+  { key: "website", label: "Website", placeholder: "https://yourwebsite.com" },
+  { key: "instagram", label: "Instagram", placeholder: "@artistname" },
+  { key: "spotify", label: "Spotify", placeholder: "https://open.spotify.com/artist/…" },
+  { key: "youtube", label: "YouTube", placeholder: "https://www.youtube.com/@artistname" },
+] as const;
+
+function ProfileSection({
+  id,
+  title,
+  icon: Icon,
+  description,
+  children,
+}: {
+  id: string;
+  title: string;
+  icon: LucideIcon;
+  description?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section id={id} className={styles.section} aria-labelledby={`${id}-heading`}>
+      <header className={styles.sectionHeader}>
+        <span className={styles.sectionIcon}><Icon aria-hidden="true" /></span>
+        <div>
+          <h2 id={`${id}-heading`}>{title}</h2>
+          {description && <p>{description}</p>}
+        </div>
+      </header>
+      <div className={styles.sectionBody}>{children}</div>
+    </section>
+  );
+}
+
+function ProfilePhoto({ values }: { values: ArtistOnboardingValues }) {
+  const initials = values.artistName.trim().split(/\s+/).slice(0, 2)
+    .map((word) => Array.from(word)[0] ?? "").join("").toLocaleUpperCase();
+
+  return (
+    <div className={styles.photo}>
+      <div className={styles.avatar} aria-hidden="true">
+        {values.avatarUrl ? (
+          <Image unoptimized src={values.avatarUrl} alt="" width={88} height={88} />
+        ) : initials ? <span>{initials}</span> : <UserRound />}
+      </div>
+      <div className={styles.photoFields}>
+        <Label htmlFor="avatarFile">Profile image <span>(optional)</span></Label>
+        <Input
+          id="avatarFile"
+          name="avatarFile"
+          type="file"
+          accept=".jpg,.jpeg,.png,.webp"
+          aria-describedby="avatar-format"
+          className={styles.fileInput}
+        />
+        <p id="avatar-format">JPEG, PNG or WebP. Up to 10 MiB and 16 megapixels.</p>
+        {values.avatarPath && (
+          <label className={styles.removePhoto}>
+            <input type="checkbox" name="removeAvatar" />
+            Remove current image
+            <span className="sr-only">. Leave the file upload blank to remove it.</span>
+          </label>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ArtistProfileEditor({
+  values,
+  error,
+  saved,
+}: {
+  values: ArtistOnboardingValues;
+  error?: string;
+  saved?: boolean;
+}) {
+  return (
+    <div className={styles.page}>
+      <header className={styles.pageHeader}>
+        <div>
+          <div className="flex items-center gap-1"><h1>Artist Profile</h1>
+            <ArtistInfo label="About profile visibility">The public sections are shown in Buyer Preview. Account details, declarations and licensing preferences are private.</ArtistInfo></div>
+          <p>Manage how buyers see you and update your private account details.</p>
+        </div>
+        <div className={styles.headerActions}>
+          <div className={styles.previewAction}>
+            <a className="underline" href="/artist/profile/preview">
+              <Eye aria-hidden="true" /> Open Buyer Preview <ArrowUpRight aria-hidden="true" />
+            </a>
+          </div>
+          <Link href="/account/support" className={styles.helpLink}>
+            <CircleHelp aria-hidden="true" /> Get help
+          </Link>
+        </div>
+      </header>
+
+      {error ? (
+        <div role="alert" className={`${styles.feedback} ${styles.error}`}>
+          <CircleAlert aria-hidden="true" />
+          <div><strong>Profile couldn’t be saved</strong><p>{error}</p></div>
+        </div>
+      ) : saved ? (
+        <div role="status" className={styles.feedback}>
+          <CheckCircle2 aria-hidden="true" />
+          <div><strong>Profile saved</strong><p>Buyer preview shows your latest public details.</p></div>
+        </div>
+      ) : null}
+
+      <form action={saveArtistProfileAction} className={styles.form}>
+        <input type="hidden" name="onboardingVersion" value={values.onboardingVersion} />
+        <div className={styles.layout}>
+          <aside className={styles.rail}>
+            <nav aria-label="Profile sections">
+              <p className={styles.railTitle}>On this page</p>
+              <ul>
+                {sections.map(({ id, title }) => (
+                  <li key={id}><a href={`#${id}`}>{title}</a></li>
+                ))}
+              </ul>
+            </nav>
+            <nav aria-label="Related account settings" className={styles.related}>
+              <p className={styles.railTitle}>Related settings</p>
+              <ul>
+                <li><Link href="/artist/account-security">Account Security <ArrowUpRight aria-hidden="true" /></Link></li>
+                <li><Link href="/artist/payout-settings">Payout Settings <ArrowUpRight aria-hidden="true" /></Link></li>
+              </ul>
+            </nav>
+          </aside>
+
+          <div className={styles.sections}>
+            <ProfileSection {...sections[0]} description="Your image, artist name, location and bio are visible to buyers.">
+              <ProfilePhoto values={values} />
+              <div className={styles.fieldGrid}>
+                <div className={styles.field}>
+                  <Label htmlFor="artistName">Artist or stage name</Label>
+                  <Input id="artistName" name="artistName" minLength={2} maxLength={120} defaultValue={values.artistName} required />
+                </div>
+                <div className={styles.field}>
+                  <Label htmlFor="location">Public location</Label>
+                  <Input id="location" name="location" placeholder="City, region" minLength={2} maxLength={120} defaultValue={values.location} required />
+                </div>
+              </div>
+              <div className={styles.field}>
+                <Label htmlFor="bio">Bio</Label>
+                <Textarea
+                  id="bio"
+                  name="bio"
+                  aria-describedby="bio-help"
+                  minLength={24}
+                  maxLength={5000}
+                  defaultValue={values.bio}
+                  required
+                  rows={5}
+                />
+                <p id="bio-help">Tell buyers what you make, what sets your sound apart and where it fits.</p>
+              </div>
+            </ProfileSection>
+
+            <ProfileSection {...sections[1]} description="Add links so buyers can explore more of your work.">
+              <div className={styles.fieldGrid}>
+                {publicLinks.map(({ key, label, placeholder }) => (
+                  <div key={key} className={styles.field}>
+                    <Label htmlFor={key}>{label} <span>(optional)</span></Label>
+                    <Input
+                      id={key}
+                      name={key}
+                      type={key === "instagram" ? "text" : "url"}
+                      maxLength={key === "instagram" ? 120 : 2048}
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      defaultValue={values[key]}
+                      placeholder={placeholder}
+                    />
+                  </div>
+                ))}
+              </div>
+            </ProfileSection>
+
+            <ProfileSection {...sections[2]}>
+              <div className={styles.field}>
+                <Label htmlFor="fullName">Account display name</Label>
+                <Input id="fullName" name="fullName" aria-describedby="display-name-help" minLength={2} maxLength={120} defaultValue={values.fullName} required />
+                <p id="display-name-help">This name is used in your workspace.</p>
+              </div>
+              <div className={styles.sharedFields}><ArtistIdentityFields values={values} /></div>
+            </ProfileSection>
+
+            <ProfileSection {...sections[3]}>
+              <div className={styles.sharedFields}><ArtistDeclarationFields values={values} /></div>
+              <div className={styles.field}>
+                <Label htmlFor="defaultLicensingPreferences">Licensing preferences <span>(optional, private)</span></Label>
+                <Textarea id="defaultLicensingPreferences" name="defaultLicensingPreferences" maxLength={3000} defaultValue={values.defaultLicensingPreferences} rows={3} />
+              </div>
+            </ProfileSection>
+
+            <ProfileSection {...sections[4]}>
+              <div className={styles.sharedFields}><ArtistNoticeField accepted={values.noticeAccepted} /></div>
+            </ProfileSection>
+          </div>
+        </div>
+
+        <footer className={styles.saveBar}>
+          <p>Changes across all sections are saved together.</p>
+          <FormSubmitButton type="submit" size="lg" pendingLabel="Saving profile…">Save profile changes</FormSubmitButton>
+        </footer>
+      </form>
+    </div>
+  );
 }

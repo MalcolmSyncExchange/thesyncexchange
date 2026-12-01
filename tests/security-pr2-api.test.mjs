@@ -25,6 +25,7 @@ function context({role='artist',id=ids.a,authError=null,roleError=null,records={
   '@/services/generated-licenses/server':{listGeneratedLicensesByOrderIds:async()=>new Map([[ids.order,{status:licenseStatus,pdf_storage_path:'private.pdf',agreement_number:'TSE-TEST'}]])}
  };
  mocks['@/services/auth/authorization']=load('services/auth/authorization.ts',mocks);
+ mocks['@/services/auth/session']={requireArtistRenderScope:id=>mocks['@/services/auth/authorization'].requireAccountScope('artist',id)};
  return {mocks,events,client};
 }
 for(const opts of [{id:null},{id:ids.b},{role:'buyer'},{role:'admin'},{authError:{}},{roleError:{}}]) test(`artist profile and finance reject invalid account scope ${JSON.stringify(opts)}`,async()=>{
@@ -41,7 +42,11 @@ test('ordinary profile serialization cannot inherit finance; explicit finance lo
  const finance=await load('services/artist/finance.ts',h.mocks).getArtistFinance(ids.a);
  assert.equal(finance.payout_email,'private@fixture.invalid');assert.equal(finance.legal_entity,null);
  assert.deepEqual(h.events,['auth','role','rpc:get_own_artist_finance']);
- const page=source('app/(app)/artist/payout-settings/page.tsx');assert.match(page,/finance\.legal_entity \|\| "Not provided"/);assert.doesNotMatch(page,/artist_name|user.email|Music`/);
+ const page=source('app/(app)/artist/payout-settings/page.tsx');
+ assert.match(page,/const user = await requireSession\("artist"\);\s+const finance = await getArtistFinance\(user\.id\)/);
+ assert.match(page,/\{finance\.payout_email \|\| "No email on file"\}/);
+ assert.match(page,/\{finance\.legal_entity \|\| "No name on file"\}/);
+ assert.doesNotMatch(page,/artist_name|user\.email|Music`/);
 });
 test('serialized buyer order history preserves fulfillment UI without private artifact/webhook fields',async()=>{
  const h=context({role:'buyer',id:ids.buyer,records:{orders:[{id:ids.order,buyer_user_id:ids.buyer,track_id:ids.live,status:'fulfilled',amount_cents:5000,currency:'USD',agreement_path:'private/order.pdf',last_webhook_error:'private error',last_webhook_event_id:'evt_secret',stripe_payment_intent_id:'pi_secret',agreement_generation_error:null,tracks:{id:ids.live,title:'Title',slug:'title'},license_types:{id:ids.license,name:'Digital',default_price_cents:5000}}]}});

@@ -22,7 +22,6 @@ import { isAbsoluteAssetReference } from "@/lib/storage";
 import { normalizeArtistAvatar } from "@/services/storage/avatar-validation";
 import { uploadManagedAsset } from "@/services/storage/assets";
 import { getArtistOnboardingState } from "@/services/auth/onboarding";
-import { inferOnboardingCompletionState } from "@/services/auth/onboarding-completion";
 import { deleteOwnAvatar } from "@/services/storage/avatar-cleanup";
 import { createAdminSupabaseClient } from "@/services/supabase/admin";
 import {
@@ -54,7 +53,7 @@ import {
 import { selectUserProfileCompat, upsertUserProfileCompat } from "@/services/auth/user-profiles";
 import { reconcileAppUserProfile } from "@/services/auth/reconcile-app-user.mjs";
 import { createServerSupabaseClient } from "@/services/supabase/server";
-import { getSessionUser, resolveOnboardingPath, resolvePostLoginRedirect, resolveRoleRedirect } from "@/services/auth/session";
+import { getSessionUser, resolveOnboardingPath, resolvePostLoginRedirect, resolveRoleRedirect, resolveStoredOnboardingCompletion } from "@/services/auth/session";
 import {
   DEMO_ACCOUNT_NOT_FOUND_MESSAGE,
   FORGOT_PASSWORD_UNAVAILABLE_MESSAGE,
@@ -189,23 +188,30 @@ export async function loginAction(formData: FormData) {
     }
 
     const authUser = data.user;
-    if (!authUser) {
-      redirect("/login?error=We%20couldn%E2%80%99t%20finish%20signing%20you%20in.%20Please%20try%20again.");
+    let account: Pick<SessionUser, "role" | "onboardingComplete">;
+    try {
+      const client = await getMutationClient();
+      let profile = await selectUserProfileCompat(client, authUser.id);
+      if (profile.error) throw profile.error;
+      if (!profile.data) {
+        // A concurrent login may have created the profile. Use the existing
+        // insert-only reconciliation for this recovery path.
+        await ensureAppUser({
+          id: authUser.id,
+          email,
+          role: null,
+          fullName: String(authUser.user_metadata?.full_name || email.split("@")[0].replace(/[._-]/g, " "))
+        });
+        profile = await selectUserProfileCompat(client, authUser.id);
+        if (profile.error) throw profile.error;
+      }
+
+      const role = parseRole(profile.data?.role);
+      account = { role, onboardingComplete: await resolveStoredOnboardingCompletion(client, authUser.id, role, profile.data) };
+    } catch {
+      redirect(buildRelativePath("/login", { error: AUTH_UNAVAILABLE_MESSAGE }));
     }
-
-    let role: UserRole | null;
-    try { role = await resolvePersistedRole(authUser.id); }
-    catch { redirect(buildRelativePath("/login", { error: AUTH_UNAVAILABLE_MESSAGE })); }
-    try { await ensureAppUser({
-      id: authUser.id,
-      email,
-      role,
-      fullName: String(authUser.user_metadata?.full_name || email.split("@")[0].replace(/[._-]/g, " "))
-    });
-
-    } catch { redirect(buildRelativePath("/login", { error: AUTH_UNAVAILABLE_MESSAGE })); }
-    const onboardingComplete = await hasCompletedOnboarding(authUser.id, role);
-    redirect(resolvePostLoginRedirect({ role, onboardingComplete }, redirectTo));
+    redirect(resolvePostLoginRedirect(account, redirectTo));
   }
 
   if (authMode === "misconfigured") {
@@ -859,31 +865,6 @@ async function ensureAppUser(user: {
     user,
     lookup: (userId: string) => selectUserProfileCompat(lookupClient, userId),
     getClient: getUserProfileMutationClient
-  });
-}
-
-async function hasCompletedOnboarding(userId: string, role: UserRole | null) {
-  if (!role) {
-    return false;
-  }
-
-  if (role === "admin") {
-    return true;
-  }
-
-  const client = await getMutationClient();
-  const { data: userRow } = (await selectUserProfileCompat(client, userId)) as {
-    data: Pick<Database["public"]["Tables"]["user_profiles"]["Row"], "onboarding_completed_at" | "onboarding_step"> | null;
-  };
-
-  const table = role === "artist" ? "artist_profiles" : "buyer_profiles";
-  const { data } = await client.from(table).select("id").eq("user_id", userId).maybeSingle();
-  return inferOnboardingCompletionState({
-    role,
-    onboardingCompletedAt: userRow?.onboarding_completed_at,
-    onboardingStep: userRow?.onboarding_step,
-    hasArtistProfile: role === "artist" ? Boolean(data) : false,
-    hasBuyerProfile: role === "buyer" ? Boolean(data) : false
   });
 }
 

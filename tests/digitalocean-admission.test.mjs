@@ -6,11 +6,12 @@ import {uploadsFixture,create,reserve,observed,ids,artist} from './helpers/music
 const boot='c6204700-2001-4000-8000-000000000001',digest='sha256:37eaf7342bfbcb1917862d0003be87ef96cc22e935765bd2abb11d6fa44f3876';
 const fresh=async fn=>{const db=await uploadsFixture();try{await fn(db);}finally{await db.close();}};
 const rpc=async(db,name,args=[])=>(await db.query(`select submission_media.${name}(${args.map((_,i)=>'$'+(i+1)).join(',')}) v`,args)).rows[0].v;
-async function enabled(db){await db.query("update submission_media.do_control set monthly_ceiling_usd=20,enabled=true,boot_id=$1,worker_digest=$4,broker_digest=$2,allowed_owner=$3,jobs_after=clock_timestamp(),expires_at=clock_timestamp()+interval '1 hour',carry_forward_usd=.10,accounting_reconciled=true",[boot,'sha256:'+'d'.repeat(64),ids.a,digest]);await rpc(db,'do_observe',[boot,0,0]);}
+async function enabled(db){await db.query("update submission_media.do_control set monthly_ceiling_usd=35,enabled=true,boot_id=$1,worker_digest=$4,broker_digest=$2,allowed_owner=$3,jobs_after=clock_timestamp(),expires_at=clock_timestamp()+interval '1 hour',carry_forward_usd=.10,accounting_reconciled=true",[boot,'sha256:'+'d'.repeat(64),ids.a,digest]);await rpc(db,'do_observe',[boot,0,0]);}
 async function job(db){const s=await create(db),r=await reserve(db,s);await observed(db,s,r.asset_id);return {s,asset:r.asset_id};}
 async function admitted(db){const value=await rpc(db,'do_admit',[randomUUID(),boot,digest]);assert.equal(value.state,'issued');return value;}
 test('DO migration is dormant and restricted role has wrappers only, no generic claim, IAM-like roles or private tables',()=>fresh(async db=>{
- const c=(await db.query('select enabled,accounting_reconciled,carry_forward_usd from submission_media.do_control')).rows[0];assert.deepEqual(c,{enabled:false,accounting_reconciled:false,carry_forward_usd:null});
+ const c=(await db.query("select enabled,accounting_reconciled,carry_forward_usd,monthly_ceiling_usd,month=to_char(clock_timestamp() at time zone 'UTC','YYYY-MM') current_month from submission_media.do_control")).rows[0];
+ assert.deepEqual(c,{enabled:false,accounting_reconciled:false,carry_forward_usd:null,monthly_ceiling_usd:'35',current_month:true});
  const role=(await db.query("select rolcanlogin,rolinherit,rolsuper,rolbypassrls,rolcreaterole from pg_roles where rolname='media_broker_do_login'")).rows[0];assert.ok(Object.values(role).every(v=>v===false));
  for(const f of ['claim_job()','create_execution_permit(uuid,uuid,text,text,text,integer,uuid,text)','do_require(uuid)','do_run(uuid,uuid,boolean)'])assert.equal((await db.query("select has_function_privilege('media_broker_do_login',$1,'EXECUTE') v",['submission_media.'+f])).rows[0].v,false);
  for(const table of ['do_control','do_runs','do_audit','do_transfer_claims','jobs','execution_permits'])assert.equal((await db.query("select has_table_privilege('media_broker_do_login',$1,'SELECT,INSERT,UPDATE,DELETE') v",['submission_media.'+table])).rows[0].v,false);
@@ -26,7 +27,7 @@ test('fresh DO admission excludes historical jobs and preserves their attempt ze
 test('wrong boot, image, stale accounting, absent reconciliation and expired scope fail closed',()=>fresh(async db=>{
  await enabled(db);await job(db);
  for(const args of [[randomUUID(),randomUUID(),digest],[randomUUID(),boot,'sha256:'+'a'.repeat(64)]])await assert.rejects(rpc(db,'do_admit',args));
- for(const mutation of ["observed_at=clock_timestamp()-interval '91 seconds'","expires_at=clock_timestamp()-interval '1 second'","month='2000-01',monthly_ceiling_usd=15"]){await db.exec('update submission_media.do_control set '+mutation);await assert.rejects(rpc(db,'do_admit',[randomUUID(),boot,digest]));await db.exec("update submission_media.do_control set observed_at=clock_timestamp(),expires_at=clock_timestamp()+interval '1 hour',month=to_char(clock_timestamp() at time zone 'UTC','YYYY-MM'),monthly_ceiling_usd=20");}
+ for(const mutation of ["observed_at=clock_timestamp()-interval '91 seconds'","expires_at=clock_timestamp()-interval '1 second'","month='2000-01',monthly_ceiling_usd=15"]){await db.exec('update submission_media.do_control set '+mutation);await assert.rejects(rpc(db,'do_admit',[randomUUID(),boot,digest]));await db.exec("update submission_media.do_control set observed_at=clock_timestamp(),expires_at=clock_timestamp()+interval '1 hour',month=to_char(clock_timestamp() at time zone 'UTC','YYYY-MM'),monthly_ceiling_usd=35");}
  await db.exec('update submission_media.do_control set enabled=false,accounting_reconciled=false');await assert.rejects(rpc(db,'do_admit',[randomUUID(),boot,digest]));
 }));
 test('global live permit and one issued DO run prevent duplicate processing and fenced leases reject impostors',()=>fresh(async db=>{
@@ -46,7 +47,7 @@ test('consumed transfer claims reject replay, wrong tuple and arbitrary transfer
 test('budget reserves full liabilities after settlement; rollback keeps history and disables future admission',()=>fresh(async db=>{
  await enabled(db);await job(db);const run=await admitted(db);await rpc(db,'do_claim',[run.run_id,boot]);await rpc(db,'do_settle',[run.run_id,boot]);
  const first=(await db.query('select state,reserved_usd from submission_media.do_runs')).rows[0];assert.equal(first.state,'failed');assert.equal(Number(first.reserved_usd),.10);
- await db.exec('update submission_media.do_control set carry_forward_usd=7.99');assert.equal((await rpc(db,'do_admit',[randomUUID(),boot,digest])).state,'budget_limit');
+ await db.exec('update submission_media.do_control set carry_forward_usd=22.99');assert.equal((await rpc(db,'do_admit',[randomUUID(),boot,digest])).state,'budget_limit');
  await db.exec('update submission_media.do_control set enabled=false');await assert.rejects(rpc(db,'do_admit',[randomUUID(),boot,digest]));
  assert.equal((await db.query('select count(*)::int n from submission_media.do_runs')).rows[0].n,1);
  await assert.rejects(db.exec('delete from submission_media.do_runs'));await assert.rejects(db.exec('delete from submission_media.do_audit'));
@@ -78,7 +79,7 @@ test('retired master validation cannot block or consume admission for its replac
 
 test('November approval changes only the ceiling, preserves settled liabilities, and cannot authorize a higher or future ceiling',()=>fresh(async db=>{
  await enabled(db);await job(db);const run=await admitted(db);await rpc(db,'do_claim',[run.run_id,boot]);await rpc(db,'do_settle',[run.run_id,boot]);
- await db.exec('update submission_media.do_control set monthly_ceiling_usd=15,enabled=false');
+ await db.exec("update submission_media.do_control set month='2026-11',monthly_ceiling_usd=15,enabled=false");
  const before=(await db.query('select * from submission_media.do_control')).rows[0],ledger=(await db.query('select * from submission_media.do_runs order by id')).rows;
  await db.exec(await readFile(new URL('../supabase/migrations/20261119004313_digitalocean_november_20usd_ceiling.sql',import.meta.url),'utf8'));
  const after=(await db.query('select * from submission_media.do_control')).rows[0];assert.equal(Number(after.monthly_ceiling_usd),20);
@@ -89,10 +90,11 @@ test('November approval changes only the ceiling, preserves settled liabilities,
 
  test('35 USD allowance preserves all control fields and settled reservations, is idempotent, and rejects excess',()=>fresh(async db=>{
  await enabled(db);await job(db);const run=await admitted(db);await rpc(db,'do_claim',[run.run_id,boot]);await rpc(db,'do_settle',[run.run_id,boot]);
+ await db.exec("update submission_media.do_control set month='2026-11' where singleton");
  const before=(await db.query('select * from submission_media.do_control')).rows[0],ledger=(await db.query('select * from submission_media.do_runs order by id')).rows;
  const sql=await readFile(new URL('../supabase/migrations/20261119213500_digitalocean_35usd_allowance.sql',import.meta.url),'utf8');
  await db.exec(sql);await db.exec(sql);const after=(await db.query('select * from submission_media.do_control')).rows[0];assert.equal(Number(after.monthly_ceiling_usd),35);
  delete before.monthly_ceiling_usd;delete after.monthly_ceiling_usd;assert.deepEqual(after,before);assert.deepEqual((await db.query('select * from submission_media.do_runs order by id')).rows,ledger);
  for(const amount of [35.01,100])await assert.rejects(db.exec('update submission_media.do_control set monthly_ceiling_usd='+amount),e=>e.code==='23514');
- await db.exec('update submission_media.do_control set carry_forward_usd=22.99');assert.equal((await rpc(db,'do_admit',[randomUUID(),boot,digest])).state,'budget_limit');
+ await db.exec("update submission_media.do_control set month=to_char(clock_timestamp() at time zone 'UTC','YYYY-MM'),carry_forward_usd=22.99");assert.equal((await rpc(db,'do_admit',[randomUUID(),boot,digest])).state,'budget_limit');
 }));

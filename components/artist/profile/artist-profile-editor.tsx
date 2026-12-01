@@ -46,12 +46,14 @@ function ProfileSection({
   title,
   icon: Icon,
   description,
+  help,
   children,
 }: {
   id: string;
   title: string;
   icon: LucideIcon;
   description?: string;
+  help?: string;
   children: ReactNode;
 }) {
   return (
@@ -59,7 +61,7 @@ function ProfileSection({
       <header className={styles.sectionHeader}>
         <span className={styles.sectionIcon}><Icon aria-hidden="true" /></span>
         <div>
-          <h2 id={`${id}-heading`}>{title}</h2>
+          <div className="flex items-center gap-1"><h2 id={`${id}-heading`}>{title}</h2>{help && <ArtistInfo label={`About ${title.toLowerCase()}`} compact>{help}</ArtistInfo>}</div>
           {description && <p>{description}</p>}
         </div>
       </header>
@@ -222,7 +224,7 @@ export function ArtistProfileEditor({
               <div className={styles.sharedFields}><ArtistIdentityFields values={values} /></div>
             </ProfileSection>
 
-            <ProfileSection {...sections[3]}>
+            <ProfileSection {...sections[3]} help="These private declarations describe which recording and composition rights you control or represent. Each track still needs its own ownership and permissions review.">
               <div className={styles.sharedFields}><ArtistDeclarationFields values={values} /></div>
               <div className={styles.field}>
                 <Label htmlFor="defaultLicensingPreferences">Licensing preferences <span>(optional, private)</span></Label>

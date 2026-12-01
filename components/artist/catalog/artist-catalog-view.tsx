@@ -37,7 +37,7 @@ export function ArtistCatalogView({ data }: { data: ArtistCatalogPageData }) {
 
       {!firstUse ? <dl className={styles.summary} aria-label="Catalog summary">
         <SummaryItem label="Tracks" value={data.counts.total} />
-        <SummaryItem label="Discoverable" value={data.counts.discoverable} />
+        <SummaryItem label="Discoverable" value={data.counts.discoverable} help="Buyers can currently find these tracks in discovery. A submitted track must meet the catalog publication and other eligibility checks first." />
         <SummaryItem label="In review" value={data.counts.inReview} />
         <SummaryItem label="Drafts" value={data.counts.drafts} />
       </dl> : null}
@@ -148,8 +148,8 @@ export function ArtistCatalogView({ data }: { data: ArtistCatalogPageData }) {
   );
 }
 
-function SummaryItem({ label, value }: { label: string; value: number }) {
-  return <div><dt>{label}</dt><dd>{value}</dd></div>;
+function SummaryItem({ label, value, help }: { label: string; value: number; help?: string }) {
+  return <div><dt>{label}{help && <> <ArtistInfo label={`About ${label}`} compact>{help}</ArtistInfo></>}</dt><dd>{value}</dd></div>;
 }
 
 function buildCatalogHref({ query, status, page }: { query: string; status: ArtistCatalogStatusFilter; page: number }) {

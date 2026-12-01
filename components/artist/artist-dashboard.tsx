@@ -1,5 +1,6 @@
 "use client";
 
+import { ArtistInfo } from "@/components/artist/artist-info";
 import { SubmissionDraftList } from "@/components/artist/uploads/submission-draft-list";
 import Image from "next/image";
 import Link from "next/link";
@@ -36,7 +37,7 @@ export function ArtistDashboard({ tracks, summary, finances }: { tracks: ArtistD
 
       {!firstUse ? <section aria-label="Account catalog overview" className="space-y-3">
         <dl className={styles.summary}>
-          {[["Total tracks", summary.total], ["Drafts", summary.drafts], ["In review", summary.inReview], ["Live", summary.live]].map(([label, count]) => <div key={label} className={styles.stat}><dt className="text-sm text-muted-foreground">{label}</dt><dd className="mt-2 text-3xl font-semibold tabular-nums">{count}</dd></div>)}
+          {[["Total tracks", summary.total], ["Drafts", summary.drafts], ["In review", summary.inReview], ["Live", summary.live]].map(([label, count]) => <div key={label} className={styles.stat}><dt className="text-sm text-muted-foreground">{label}{label === "Live" && <> <ArtistInfo label="About Live tracks" compact>This counts tracks with approved review status. A track’s catalog entry shows whether buyers can currently find it.</ArtistInfo></>}</dt><dd className="mt-2 text-3xl font-semibold tabular-nums">{count}</dd></div>)}
         </dl>
         {summary.rejected || summary.archived ? <p className="text-sm text-muted-foreground">Also in your catalog: {summary.rejected} rejected · {summary.archived} archived.</p> : null}
       </section> : null}

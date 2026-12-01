@@ -279,3 +279,47 @@ test('artwork-only and combined saved-media draft saves preserve active assets a
   assert.equal(after.track_status,before.track_status);
   assert.equal(after.review_pending,before.review_pending);
 }));
+
+test('empty abandoned candidates free concurrent transfer slots on both surfaces and still count daily', () => withDatabase(async db => {
+  const submission=await create(db,ids.live);
+  await readyPackage(db,submission);
+  const abandon=async candidate=>artist(db,'media_edit_candidate_abandon',[submission,candidate.asset_id,await revision(db,submission)]);
+  const stage=async()=>reserveCandidate(db,submission,'source_master',await revision(db,submission),randomUUID());
+  const empty=[];
+  for(let i=0;i<4;i++){
+    const candidate=await stage();
+    empty.push(candidate.asset_id);
+    await abandon(candidate);
+  }
+  const ordinary=await create(db);
+  assert.ok((await reserve(db,ordinary)).asset_id);
+  const candidate=await stage();
+  assert.ok(candidate.asset_id);
+  await abandon(candidate);
+  await assert.rejects(artist(db,'media_edit_candidate_upload',[submission,empty[0],false]),{code:'42501'});
+  assert.equal((await db.query(
+    'select count(*)::int as n from submission_media.edit_media_candidates where asset_id=any($1::uuid[]) and abandoned_at is not null',[empty]
+  )).rows[0].n,4);
+  // One original upload, one ordinary reservation, and 18 abandoned
+  // candidates exhaust the unchanged rolling allocation of 20.
+  for(let i=5;i<18;i++)await abandon(await stage());
+  for(const reserveAgain of [stage,()=>reserve(db,ordinary,'alternate')]){
+    await assert.rejects(reserveAgain(),{code:'54000',message:'UPLOAD_DAILY_QUOTA'});
+  }
+}));
+
+test('abandoned reservations with unobserved private objects still consume their transfer slots', () => withDatabase(async db => {
+  const submission=await create(db,ids.live);
+  await readyPackage(db,submission);
+  for(let i=0;i<4;i++){
+    const candidate=await reserveCandidate(db,submission,'source_master',await revision(db,submission),randomUUID());
+    await db.query(`insert into storage.objects(bucket_id,name,owner_id,version,metadata)
+      select bucket,object_path,$2,$3,'{"size":100}'::jsonb from submission_media.assets where id=$1`,
+    [candidate.asset_id,ids.a,randomUUID()]);
+    await artist(db,'media_edit_candidate_abandon',[submission,candidate.asset_id,await revision(db,submission)]);
+  }
+  await assert.rejects(reserveCandidate(db,submission,'source_master',await revision(db,submission),randomUUID()),
+    {code:'54000',message:'UPLOAD_TRANSFERS_FULL'});
+  const ordinary=await create(db);
+  await assert.rejects(reserve(db,ordinary),{code:'54000',message:'UPLOAD_TRANSFERS_FULL'});
+}));

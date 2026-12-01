@@ -5,6 +5,11 @@ import type { ArtistMediaAsset } from "@/contracts/submission-media/profiles";
 import { consumeRateLimit } from "@/services/security/rate-limit";
 import { mediaActor, mediaRpc, UploadError } from "./uploads";
 
+type PublishedOwnerDraft = {
+  master: string; waveform: string; preview: string; artwork: string | null;
+  start_ms: number; end_ms: number;
+};
+
 const uuid = z.string().uuid();
 const source = z.enum(["replacement", "saved"]).default("replacement");
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -37,14 +42,18 @@ export async function editTrackCandidateRequest(input: unknown) {
     });
   }
   if (request.action === "read") {
-    return mediaRpc<{ submission_id: string; revision: number; clip: { asset: ArtistMediaAsset; master_id: string; stale: boolean;
+    return mediaRpc<{ submission_id: string; revision: number;
+      published_replacement_review: "unavailable" | "supported";
+      published_owner_draft: (PublishedOwnerDraft & { stale: boolean }) | null;
+      clip: { asset: ArtistMediaAsset; master_id: string; stale: boolean;
       job: { id: string; state: string; retryable: boolean } | null } | null; candidates: {
       asset: ArtistMediaAsset; stale: boolean; waveform: ArtistMediaAsset | null; previews: ArtistMediaAsset[];
       jobs: { id: string; asset_id: string; state: string; retryable: boolean; attempt: number; max_attempts: number }[];
     }[] }>(client, "media_edit_saved_read", { p_submission: request.submission });
   }
   if (request.action === "commit") {
-    return mediaRpc<{ track_id: string; revision: number; mode: "draft" | "review"; review_id?: string }>(
+    return mediaRpc<{ track_id: string; revision: number; mode: "draft" | "review"; review_id?: string;
+      disposition?: "published_owner_draft"; package?: PublishedOwnerDraft }>(
       client, request.source === "saved" ? "media_edit_saved_commit" : "media_edit_candidate_commit", {
         p_submission: request.submission, p_master: request.master, p_waveform: request.waveform,
         p_preview: request.preview, p_artwork: request.artwork, p_mode: request.mode,

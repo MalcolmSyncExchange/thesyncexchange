@@ -373,6 +373,10 @@
     {
       "file": "20261201070000_artist_edit_saved_media.sql",
       "sha256": "9aff5433965c343932bfb80107491266b36cc930c382a176eaa975a5d7f7cb03"
+    },
+    {
+      "file": "20261201080000_preserve_published_media_drafts.sql",
+      "sha256": "860f3cc117e12dedd427ec0da164a3039caad8d1655a85659470d82cfc64a2c7"
     }
   ],
   "storageBuckets": {

@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ChevronLeft, ChevronRight, FileAudio, Music2, Plus, Search, ShieldAlert } from "lucide-react";
 
 import { PreviewAudioButton } from "@/components/audio/preview-audio-provider";
+import { ArtistInfo } from "@/components/artist/artist-info";
 import { ArtistTrackStatus } from "@/components/artist/tracks/artist-track-status";
 import { Button } from "@/components/ui/button";
 import { DataState } from "@/components/ui/data-state";
@@ -26,7 +27,9 @@ export function ArtistCatalogView({ data }: { data: ArtistCatalogPageData }) {
       <header className={styles.header}>
         <div>
           <p className={styles.eyebrow}>Artist catalog</p>
-          <h1>Your music, organized.</h1>
+          <div className="flex items-center gap-2"><h1>Your music, organized.</h1>
+            <ArtistInfo label="About your catalog">Drafts and submissions are private. Buyer discovery depends on catalog publication and current eligibility.</ArtistInfo>
+          </div>
           <p>{firstUse ? "This is where your tracks and their review status will live." : "Review each track’s Buyer visibility, assets, rights records, and active license options."}</p>
         </div>
         {!firstUse ? <Button asChild size="lg"><Link href="/artist/submit"><Plus aria-hidden="true" className="h-4 w-4" />Add track</Link></Button> : null}
@@ -55,7 +58,7 @@ export function ArtistCatalogView({ data }: { data: ArtistCatalogPageData }) {
         </nav>
       </div> : null}
 
-      {firstUse ? <FirstUseState
+      {firstUse ? <><FirstUseState
         icon={Music2}
         eyebrow="My catalog · 0 tracks"
         title="Your catalog starts with one track."
@@ -66,7 +69,17 @@ export function ArtistCatalogView({ data }: { data: ArtistCatalogPageData }) {
           { title: "Complete the submission", description: "Add the required information before review." },
           { title: "Follow its status", description: "Return here to see where the track stands." }
         ]}
-      /> : data.items.length ? (
+      />
+      <section aria-labelledby="catalog-preparation" className="grid gap-4 rounded-xl border border-border bg-card p-5 sm:grid-cols-2">
+        <div>
+          <h2 id="catalog-preparation" className="font-semibold">Get ready before you upload</h2>
+          <p className="mt-2 text-sm leading-6 text-muted-foreground">Have your full-quality recording, track credits and rights information ready. You can save the submission as a private draft while you collect the remaining details.</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-3 sm:justify-end">
+          <Button asChild variant="outline"><Link href="/artist/rights-holders">Rights Holders</Link></Button>
+          <Button asChild variant="outline"><Link href="/artist/profile">Complete Your Profile</Link></Button>
+        </div>
+      </section></> : data.items.length ? (
         <div className={styles.table} role="table" aria-label="Artist catalog">
           <div className={styles.tableHead} role="row">
             <span role="columnheader">Track</span>

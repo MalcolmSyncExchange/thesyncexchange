@@ -1,6 +1,7 @@
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import Link from "next/link";
+
+import { ArtistPageHeading } from "@/components/artist/artist-page-heading";
+import { buttonVariants } from "@/components/ui/button";
 import { getArtistFinance } from "@/services/artist/finance";
 import { requireSession } from "@/services/auth/session";
 
@@ -10,27 +11,42 @@ export default async function PayoutSettingsPage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-3xl font-semibold">Payout settings</h1>
-      <Card>
-        <CardHeader>
-          <CardTitle>Royalty payout profile</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-5">
-          <div className="grid gap-5 md:grid-cols-2">
-            <div className="space-y-2">
-              <Label>Payout email</Label>
-              <Input defaultValue={finance.payout_email || "Not provided"} readOnly />
-            </div>
-            <div className="space-y-2">
-              <Label>Tax / entity name</Label>
-              <Input defaultValue={finance.legal_entity || "Not provided"} readOnly />
-            </div>
+      <ArtistPageHeading title="Payout Settings"
+        description="Review payout availability and the private contact details on file."
+        info="Recorded licensing earnings are reported in Finances. Payout eligibility is verified separately from those records."
+        action={<Link className={buttonVariants({ variant: "outline", className: "min-h-11" })} href="/artist/earnings">Open Finances</Link>} />
+
+      <section aria-labelledby="payout-availability" className="space-y-4 rounded-xl border border-border bg-card p-4 sm:p-6">
+        <h2 id="payout-availability" className="text-lg font-semibold">Payout Availability</h2>
+        <dl className="grid gap-4 md:grid-cols-3">
+          <div className="space-y-2">
+            <dt className="font-medium">Transfer Setup</dt>
+            <dd className="text-sm text-muted-foreground"><strong className="text-foreground">Unavailable.</strong> Verification and bank setup are closed in this workspace.</dd>
           </div>
-          <div className="rounded-md border border-border bg-muted/50 p-4 text-sm text-muted-foreground">
-            This view reflects the current payout contact on file. Tax collection, payout verification, and finance-specific controls should be confirmed as part of launch operations before handling live royalty disbursements.
+          <div className="space-y-2">
+            <dt className="font-medium">Sandbox Bank Payouts</dt>
+            <dd className="text-sm text-muted-foreground"><strong className="text-foreground">Unavailable here.</strong> This workspace does not report test bank capability.</dd>
           </div>
-        </CardContent>
-      </Card>
+          <div className="space-y-2">
+            <dt className="font-medium">Live Bank Payouts</dt>
+            <dd className="text-sm text-muted-foreground"><strong className="text-foreground">Unavailable.</strong> There is no payout setup action required now.</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section aria-labelledby="payout-contact" className="space-y-4 rounded-xl border border-border bg-card p-4 sm:p-6">
+        <h2 id="payout-contact" className="text-lg font-semibold">Payout Contact</h2>
+        <dl className="grid gap-4 sm:grid-cols-2">
+          <div className="min-w-0 space-y-1">
+            <dt className="text-sm text-muted-foreground">Payout email</dt>
+            <dd className="break-words font-medium">{finance.payout_email || "No email on file"}</dd>
+          </div>
+          <div className="min-w-0 space-y-1">
+            <dt className="text-sm text-muted-foreground">Tax or entity name</dt>
+            <dd className="break-words font-medium">{finance.legal_entity || "No name on file"}</dd>
+          </div>
+        </dl>
+      </section>
     </div>
   );
 }

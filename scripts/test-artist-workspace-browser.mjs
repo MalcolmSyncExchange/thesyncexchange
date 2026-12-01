@@ -1,0 +1,320 @@
+// Renders the production build against a loopback provider with synthetic data.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdir, open } from "node:fs/promises";
+import net from "node:net";
+import path from "node:path";
+import { chromium, expect } from "@playwright/test";
+import { startAuthFixture, anonKey, serviceKey } from "../tests/helpers/auth-provider-fixture.mjs";
+
+const output = path.resolve(process.env.TSE_ARTIST_TEST_OUTPUT_DIR || "/private/tmp/tse-artist-workspace-browser");
+await mkdir(output, { recursive: true });
+const portProbe = net.createServer();
+await new Promise(resolve => portProbe.listen(0, "127.0.0.1", resolve));
+const port = portProbe.address().port;
+await new Promise(resolve => portProbe.close(resolve));
+const origin = `http://127.0.0.1:${port}`;
+
+const trackId = "70111111-1111-4111-8111-111111111111";
+const orderId = "70222222-2222-4222-8222-222222222222";
+const trackTitle = "Synthetic Night Drive · An Extended Instrumental Recording";
+const own = { attributedToYou: true, owedMinor: "2400", pendingMinor: "0", heldMinor: "2400", paidMinor: "0", availableMinor: "0", refundAndLossMinor: "0", recoveryMinor: "0" };
+const testOrder = {
+  orderId, currency: "USD", createdAt: "2026-11-28T00:00:00Z", trackTitle, paidEvidence: true, managedSale: true,
+  platformFeeMinor: "1000", grossMinor: "5000", processorFeeMinor: "175", netProceedsMinor: "4825",
+  allocations: [own, { ...own, attributedToYou: false, legalName: "PRIVATE_OTHER_CONTRIBUTOR", owedMinor: "1600" }], payouts: [],
+};
+const license = {
+  orderId, title: trackTitle, licenseName: "Digital synchronization", use: "Web campaign", territory: "Worldwide",
+  amountCents: 5000, currency: "USD", createdAt: testOrder.createdAt, agreementNumber: "TEST-0001",
+  lifecycle: { contractualState: "active", paymentState: "PAID", paymentHold: false, issuanceState: "issued", testOnly: true },
+  buyerEmail: "PRIVATE_BUYER_CANARY",
+};
+let accounting = "populated";
+let licensing = "populated";
+let showTracks = false;
+let savedProfile;
+const presentation = { artist_name: "Synthetic Stage", bio: "A synthetic public bio for the workspace fixture.", location: "Phoenix", website: "" };
+const fixture = await startAuthFixture({
+  async restHandler(req, res, { url, session, service, body }) {
+    const route = url.pathname.split("/").at(-1);
+    const json = (value, status = 200) => {
+      res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(JSON.stringify(value));
+      return true;
+    };
+    if (route === "auth_session_is_active") return json(Boolean(session));
+    if (route === "save_artist_account_step" && service && body.p_actor === fixture.artist.id && body.p_step === "edit") {
+      savedProfile = body;
+      Object.assign(presentation, { artist_name: body.p_public.artistName, bio: body.p_public.bio, location: body.p_public.location });
+      return json(null);
+    }
+    if (!session || session.account.id !== fixture.artist.id) return false;
+    if (route === "artist_profiles" && url.searchParams.get("user_id") === `eq.${fixture.artist.id}`) {
+      const person = { ...presentation, id: fixture.artist.id, user_id: fixture.artist.id };
+      return json(String(req.headers.accept).includes("object") ? person : [person]);
+    }
+    if (route === "tracks" && req.method === "GET" && showTracks && url.searchParams.has("artist_user_id")) {
+      return json([{ id: trackId, title: trackTitle, status: "draft", rights_holders: [{
+        id: "70333333-3333-4333-8333-333333333333", name: "Synthetic Holder", role_type: "writer",
+        ownership_percent: 60, email: "PRIVATE_HOLDER_CANARY",
+      }] }]);
+    }
+    if (route === "accounting_artist_earnings") {
+      if (accounting === "failure") return json({ message: "Synthetic outage" }, 503);
+      const orders = accounting === "empty" ? [] : [
+        testOrder, { ...testOrder, orderId: trackId, currency: "EUR", allocations: [{ ...own, owedMinor: "0", heldMinor: "0" }] },
+      ];
+      return json({ orders, total: accounting === "limited" ? 51 : orders.length, page: body.p_page, size: body.p_size });
+    }
+    if (route === "license_records") {
+      if (licensing === "failure") return json({ message: "Synthetic outage" }, 503);
+      return json({ role: "artist", total: licensing === "empty" ? 0 : 21,
+        items: licensing === "empty" ? [] : [license], page: body.p_page, size: body.p_size });
+    }
+    if (route === "get_own_artist_finance") return json([]);
+    return false;
+  },
+});
+Object.assign(fixture.profiles.get(fixture.artist.id), {
+  onboarding_step: "complete",
+  onboarding_completed_at: new Date().toISOString(),
+  updated_at: new Date().toISOString(),
+});
+const env = {
+  ...Object.fromEntries(["PATH", "HOME", "TMPDIR"].filter(key => process.env[key]).map(key => [key, process.env[key]])),
+  NODE_ENV: "production", NEXT_TELEMETRY_DISABLED: "1", NEXT_PUBLIC_APP_URL: origin,
+  NEXT_PUBLIC_SUPABASE_URL: fixture.url, NEXT_PUBLIC_SUPABASE_ANON_KEY: anonKey, SUPABASE_SERVICE_ROLE_KEY: serviceKey,
+  SYNC_EXCHANGE_PAYMENT_MODE: "disabled", SYNC_EXCHANGE_DEMO_MODE: "false", TSE_BUILD_DEPLOYMENT_TARGET: "local",
+};
+const heading = (page, name) => page.getByRole("heading", { level: 1, name, exact: true });
+const next = "node_modules/next/dist/bin/next";
+const pageErrors = [];
+let app, browser, log;
+let checks = 0;
+async function check(name, run) {
+  await run();
+  checks++;
+  console.log("PASS " + name);
+}
+
+try {
+  log = await open(path.join(output, "build.log"), "w");
+  const build = spawn(process.execPath, [next, "build"], { env, stdio: ["ignore", log.fd, log.fd] });
+  assert.equal(await new Promise((resolve, reject) => { build.on("exit", resolve); build.on("error", reject); }), 0, "Production build failed");
+  await log.close();
+  log = await open(path.join(output, "server.log"), "w");
+  app = spawn(process.execPath, [next, "start", "--hostname", "127.0.0.1", "--port", String(port)], { env, stdio: ["ignore", log.fd, log.fd] });
+  let ready = false;
+  for (let attempt = 0; attempt < 80 && !ready; attempt++) {
+    ready = await fetch(origin + "/login").then(response => response.ok, () => false);
+    if (!ready) await new Promise(resolve => setTimeout(resolve, 500));
+  }
+  assert.ok(ready, "Loopback application did not start");
+  browser = await chromium.launch({ headless: true, channel: "chrome" });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, hasTouch: true, colorScheme: "light" });
+  await context.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+  const page = await context.newPage();
+  page.on("pageerror", error => pageErrors.push(error.message));
+  const go = (route) => page.goto(origin + "/artist/" + route);
+  await page.goto(origin + "/login");
+  await page.locator("[name=email]").fill(fixture.artist.email);
+  await page.locator("[name=password]").fill(fixture.artist.password);
+  await page.getByTestId("login-submit").click();
+  await page.waitForURL(/\/artist\/dashboard/);
+
+  await check("Dashboard and Finances agree on personal USD 24 and genuine EUR zero", async () => {
+    const preview = page.getByRole("region", { name: "Finances", exact: true });
+    await expect(preview.getByText("USD 24.00").first()).toBeVisible();
+    await expect(preview.getByText("EUR 0.00").first()).toBeVisible();
+    assert.doesNotMatch(await page.content(), /PRIVATE_OTHER_CONTRIBUTOR/);
+    await preview.getByRole("link", { name: "Open Finances" }).click();
+    await expect(page.getByRole("region", { name: "Recorded earnings" }).getByText("USD 24.00").first()).toBeVisible();
+    await page.goBack();
+    await expect(preview).toBeVisible();
+  });
+  await check("Dashboard distinguishes empty, unavailable and over-limit accounting", async () => {
+    for (const [state, message] of [["empty", "No recorded earnings"], ["failure", "Earnings temporarily unavailable"], ["limited", "All-transaction totals unavailable"]]) {
+      accounting = state;
+      await go("dashboard");
+      await expect(page.getByText(message, { exact: true })).toBeVisible();
+      await expect(page.getByRole("link", { name: "Open Finances" })).toBeVisible();
+    }
+    accounting = "populated";
+  });
+  await check("Rights Holders links to track review without private holder contact details", async () => {
+    showTracks = true;
+    await go("rights-holders");
+    await expect(page.getByText("Synthetic Holder")).toBeVisible();
+    await expect(page.getByRole("link", { name: "Review rights for " + trackTitle })).toHaveAttribute("href", "/artist/rights?track=" + trackId);
+    assert.doesNotMatch(await page.content(), /PRIVATE_HOLDER_CANARY/);
+  });
+  await check("Licensing is list-only, paginated and distinguishes empty from unavailable", async () => {
+    await go("licenses");
+    await expect(page.getByText("Test record · No commercial rights")).toBeVisible();
+    assert.doesNotMatch(await page.content(), /PRIVATE_BUYER_CANARY/);
+    await expect(page.getByRole("link", { name: /download/i })).toHaveCount(0);
+    await page.getByRole("link", { name: "Next", exact: true }).click();
+    await expect(page.getByText("Page 2 of 2")).toBeVisible();
+    for (const [state, message] of [["empty", "No licensing activity yet"], ["failure", "Licensing activity temporarily unavailable"]]) {
+      licensing = state;
+      await go("licenses");
+      await expect(page.getByText(message, { exact: true })).toBeVisible();
+    }
+    licensing = "populated";
+  });
+  let status = { reads: false, drafts: false, uploads: false, processing: false };
+  let unavailable = false;
+  const mediaActions = [];
+  await page.route("**/api/media", route => {
+    const { action } = route.request().postDataJSON();
+    mediaActions.push(action);
+    if (action === "workspace_status") return route.fulfill(unavailable ? { status: 503, json: {} } : { json: status });
+    if (action === "create") return route.fulfill({ json: { submission_id: trackId } });
+    if (action === "save_draft") return route.fulfill({ json: { draft_revision: 1 } });
+    if (action === "read") return route.fulfill({ json: {
+      submission_id: trackId, track_id: null, track_slug: null, revision: 1, draft_revision: 1, draft_data: null,
+      source: null, current_source: null, preview: null, artwork: null, waveform: null, selection: { start_ms: null, end_ms: null },
+      files: [], derivatives: [], jobs: [], integrity: [], metadata: null, review: null, last_saved_at: testOrder.createdAt,
+    } });
+    return route.fulfill({ json: [] });
+  });
+  await check("Disabled drafts block Save, Continue, chooser and drag-and-drop without writes", async () => {
+    await go("submit");
+    await expect(page.getByText("Draft saving is unavailable.", { exact: true })).toBeVisible();
+    for (const name of ["Save draft", "Continue", "Track Details"]) await expect(page.getByRole("button", { name, exact: true })).toBeDisabled();
+    const chooser = page.getByLabel("Choose master recording");
+    await expect(chooser).toBeDisabled();
+    const files = await page.evaluateHandle(() => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(["synthetic"], "track.wav"));
+      return transfer;
+    });
+    await chooser.locator("xpath=../..").dispatchEvent("drop", { dataTransfer: files });
+    await expect(page.getByRole("button", { name: "Try saving again" })).toHaveCount(0);
+    assert.deepEqual(mediaActions, ["workspace_status"]);
+  });
+  await check("Submit Music separates status failure, upload availability and paused processing", async () => {
+    unavailable = true;
+    await go("submit");
+    await expect(page.getByText(/Submission availability could not be checked/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
+    unavailable = false;
+    status = { ...status, drafts: true, processing: true };
+    await go("submit");
+    await expect(page.getByText("Private audio uploads are unavailable.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeEnabled();
+    await expect(page.getByLabel("Choose master recording")).toBeDisabled();
+    status = { ...status, uploads: true, processing: false };
+    await go("submit");
+    await expect(page.getByText("Audio processing is paused.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeEnabled();
+    await expect(page.getByLabel("Choose master recording")).toBeEnabled();
+    status = { reads: false, drafts: false, uploads: false, processing: false };
+  });
+  await check("Enabled Continue still creates and saves the draft before advancing", async () => {
+    status = { reads: true, drafts: true, uploads: true, processing: true };
+    await go("submit");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Track Details", exact: true })).toBeVisible();
+    await expect(page.locator("[name=title]")).toBeEditable();
+    assert.deepEqual(mediaActions.filter(action => action === "create" || action === "save_draft"), ["create", "save_draft"]);
+    status = { reads: false, drafts: false, uploads: false, processing: false };
+  });
+  await check("Chrome desktop and mobile screenshots, keyboard and touch information controls", async () => {
+    const routes = ["dashboard", "catalog", "rights-holders", "licenses", "payout-settings", "profile", "account-security", "submit"];
+    showTracks = false;
+    for (const [width, height, scheme] of [[1440, 1000, "light"], [1440, 1000, "dark"], [390, 844, "light"], [390, 844, "dark"]]) {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme: scheme });
+      for (const route of routes) {
+        await go(route);
+        await expect(page.locator("#artist-main h1").first()).toBeVisible();
+        await page.screenshot({ path: path.join(output, `${route}-${width}-${scheme}.png`), animations: "disabled" });
+        const layout = await page.locator("#artist-main").evaluate(main => {
+          const viewport = document.documentElement.clientWidth;
+          const outer = document.documentElement.scrollWidth;
+          const overflow = outer > viewport + 1 ? Array.from(document.querySelectorAll("body *")).flatMap(element => {
+            const box = element.getBoundingClientRect();
+            return box.right > viewport + 1 ? [{ tag: element.tagName, id: element.id, right: Math.round(box.right) }] : [];
+          }).slice(-15) : [];
+          return { viewport, outer, width: main.clientWidth, content: main.scrollWidth, overflow };
+        });
+        assert.ok(layout.content <= layout.width + 1 && layout.outer <= width + 1, `${route} ${width}px ${scheme}: ${JSON.stringify(layout)}`);
+      }
+    }
+    await page.getByRole("button", { name: "Open artist navigation" }).focus();
+    await page.keyboard.press("Enter");
+    const nav = page.getByRole("navigation", { name: "Artist workspace" });
+    for (const title of ["My Catalog", "Submit Music", "Rights Holders", "Licensing Activity", "Payout Settings"]) {
+      const item = nav.getByRole("link", { name: title, exact: true });
+      await expect(item).toBeVisible();
+      assert.ok(await item.evaluate(link => Number(getComputedStyle(link).fontWeight) >= 650));
+    }
+    await nav.getByRole("link", { name: "Licensing Activity" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(heading(page, "Licensing Activity")).toBeVisible();
+    const info = page.getByRole("button", { name: "About Licensing Activity" });
+    await page.keyboard.press("Tab");
+    await info.focus();
+    await expect(page.getByRole("tooltip")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tooltip")).toBeHidden();
+    await info.hover();
+    await expect(page.getByRole("tooltip")).toBeVisible();
+    await page.mouse.move(1, 1);
+    await info.tap();
+    await expect(page.getByRole("tooltip")).toBeVisible();
+    const tip = await page.getByRole("tooltip").boundingBox();
+    assert.ok(tip.x >= 0 && tip.x + tip.width <= 390);
+    await info.tap();
+    await expect(page.getByRole("tooltip")).toBeHidden();
+  });
+  await check("Profile saves through the existing action and Buyer Preview only shows public fields", async () => {
+    await go("profile");
+    await page.locator("[name=artistName]").fill("Synthetic Updated Stage");
+    await page.locator("[name=legalName]").fill("PRIVATE_PROFILE_CANARY");
+    await page.locator("[name=country]").selectOption("US");
+    await page.locator("[name=masterRights]").selectOption("owner");
+    await page.locator("[name=publishingRights]").selectOption("shared");
+    await page.locator("[name=acceptNotice]").check();
+    await page.getByRole("button", { name: "Save profile changes" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Profile saved" })).toBeVisible();
+    assert.equal(savedProfile.p_private.identity.legalName, "PRIVATE_PROFILE_CANARY");
+    const documentRequest = page.waitForRequest(request => request.isNavigationRequest() && new URL(request.url()).pathname === "/artist/profile/preview");
+    await page.getByRole("link", { name: "Open Buyer Preview" }).click();
+    await documentRequest;
+    await expect(page.getByTestId("artist-buyer-preview")).toContainText("Synthetic Updated Stage");
+    assert.doesNotMatch(await page.content(), /PRIVATE_PROFILE_CANARY/);
+  });
+  await check("Production payout facts show separate unavailable capabilities with no setup action", async () => {
+    await go("payout-settings");
+    await expect(heading(page, "Payout Settings")).toBeVisible();
+    await expect(page.getByText("Transfer Setup", { exact: true })).toBeVisible();
+    await expect(page.getByText("Sandbox Bank Payouts", { exact: true })).toBeVisible();
+    await expect(page.getByText("Live Bank Payouts", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Continue to Stripe" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Open Finances" })).toHaveAttribute("href", "/artist/earnings");
+  });
+  await check("Signed-in Security stays in Artist navigation and recovery is explicit", async () => {
+    await go("account-security");
+    await expect(heading(page, "Account Security")).toBeVisible();
+    await expect(page.getByText("Signed in as " + fixture.artist.email)).toBeVisible();
+    await expect(page.getByRole("link", { name: "Request a password reset" })).toHaveAttribute("href", "/forgot-password");
+    await expect(page.getByRole("link", { name: "Open verification" })).toHaveAttribute("href", "/account/security");
+    await context.clearCookies();
+    await go("account-security");
+    await page.waitForURL(/\/login/);
+  });
+  assert.deepEqual(pageErrors, []);
+  console.log(`${checks} passed, 0 failed, 0 skipped`);
+} finally {
+  await browser?.close();
+  if (app && app.exitCode === null) {
+    const stopped = new Promise(resolve => app.once("exit", resolve));
+    app.kill("SIGTERM");
+    await stopped;
+  }
+  await log?.close().catch(() => {});
+  await fixture.close();
+}

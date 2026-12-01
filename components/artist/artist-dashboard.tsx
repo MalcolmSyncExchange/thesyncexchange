@@ -3,7 +3,7 @@
 import { SubmissionDraftList } from "@/components/artist/uploads/submission-draft-list";
 import Image from "next/image";
 import Link from "next/link";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ArrowRight, CheckCircle2, ChevronRight, Circle, CircleDot, Music2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DataState } from "@/components/ui/data-state";
@@ -20,7 +20,7 @@ const nextSteps = [
   ["Live", "Once approved, eligible tracks appear in the buyer catalog."]
 ];
 
-export function ArtistDashboard({ tracks, summary }: { tracks: ArtistDashboardTrack[]; summary: ArtistDashboardSummary }) {
+export function ArtistDashboard({ tracks, summary, finances }: { tracks: ArtistDashboardTrack[]; summary: ArtistDashboardSummary; finances?: ReactNode }) {
   const active = getInitialDashboardTrack(tracks);
   const state = active ? getArtistDashboardStatus(active.status) : null;
   const firstUse = summary.total === 0 && tracks.length === 0;
@@ -31,6 +31,7 @@ export function ArtistDashboard({ tracks, summary }: { tracks: ArtistDashboardTr
         <h1 className={styles.title}>{firstUse ? "Your music has a place here." : "Your next release starts here."}</h1>
         <p className={styles.subtitle}>{firstUse ? "Start with a track. Build your catalog as your music moves through review." : "Continue a draft or check where your music stands."}</p>
       </header>
+      {finances}
       <SubmissionDraftList />
 
       {!firstUse ? <section aria-label="Account catalog overview" className="space-y-3">

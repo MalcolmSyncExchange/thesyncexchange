@@ -19,7 +19,8 @@ type Props = {
   buyerPreviewHref: string;
   workspace?: string;
   hasUnsavedDetails: boolean;
-  onStagedChange: (value: boolean) => void;
+  savingDetails: boolean;
+  onMediaRequestPending: (value: boolean) => void;
   artwork: ReactNode;
   legacyMasterPicker?: ReactNode;
   legacyOptions?: ReactNode;
@@ -36,7 +37,7 @@ function regionTime(ms: number) {
   return `${Math.floor(ms / 60_000)}:${((ms % 60_000) / 1_000).toFixed(3).padStart(6, "0")}`;
 }
 
-export function EditTrackAudio({ media, legacyMaster, savedBuyerClip, buyerPreviewHref, workspace, hasUnsavedDetails, onStagedChange, artwork, legacyMasterPicker, legacyOptions, onNavigate }: Props) {
+export function EditTrackAudio({ media, legacyMaster, savedBuyerClip, buyerPreviewHref, workspace, hasUnsavedDetails, savingDetails, onMediaRequestPending, artwork, legacyMasterPicker, legacyOptions, onNavigate }: Props) {
   const player = media.kind === "managed" ? media.player : undefined;
 
   return (
@@ -124,7 +125,7 @@ export function EditTrackAudio({ media, legacyMaster, savedBuyerClip, buyerPrevi
                   <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd className="mt-1 font-semibold tabular-nums">{regionTime(value)}</dd></div>
                 ))}
               </dl>
-              <p className="text-xs text-muted-foreground">Edit and audition new positions in the audio workspace. The saved Buyer clip is listed separately below.</p>
+              <p className="text-xs text-muted-foreground">Use Staged media to choose a new clip. The saved Buyer clip appears below.</p>
             </div>
           )}
           {media.kind === "managed" && (
@@ -142,7 +143,7 @@ export function EditTrackAudio({ media, legacyMaster, savedBuyerClip, buyerPrevi
           )}
         </section>
         {media.kind === "managed" && <EditTrackStagedMedia key={media.submission} submission={media.submission}
-          eligible={media.canStage} hasUnsavedDetails={hasUnsavedDetails} onStagedChange={onStagedChange} />}
+          eligible={media.canStage} savedClipSource={media.savedClipSource} hasUnsavedDetails={hasUnsavedDetails} savingDetails={savingDetails} onMediaRequestPending={onMediaRequestPending} onNavigate={onNavigate} />}
         {legacyOptions && (
           <details className="rounded-xl border border-border p-4">
             <summary className="min-h-8 cursor-pointer font-semibold">Track-file uploads</summary>

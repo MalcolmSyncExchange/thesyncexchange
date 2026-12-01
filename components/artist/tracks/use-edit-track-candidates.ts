@@ -4,14 +4,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   candidateRequest, CandidateRequestError, readUploadCapabilities, transferCandidate,
-  type Candidate, type CandidateKind, type CandidateOperation, type CandidateRead, type UploadCapabilities, type UploadProgress,
+  type Candidate, type CandidateKind, type CandidateOperation, type CandidateRead, type CandidateSource,
+  type PublishedMediaDraft, type UploadCapabilities, type UploadProgress,
 } from "./edit-track-candidate-client";
 
 function errorMessage(error: unknown) {
   return error instanceof Error && error.message ? error.message : "The media request could not be confirmed. Check the current status.";
 }
 
-export function useEditTrackCandidates(submission: string, onStagedChange: (value: boolean) => void) {
+const draftSaved = "Media draft saved. Track details use the separate Save draft button.";
+const replacementSubmitted = "Replacement sent for audio review. Published audio has not changed.";
+export const publishedDraftSaved = "Draft saved. Your published audio is unchanged.";
+
+export function useEditTrackCandidates(submission: string, onMediaRequestPending: (value: boolean) => void) {
   const router = useRouter();
   const storageKey = `tse-edit-media-operation:${submission}`;
   const [state, setState] = useState<CandidateRead | null>(null);
@@ -22,6 +27,7 @@ export function useEditTrackCandidates(submission: string, onStagedChange: (valu
   const [progress, setProgress] = useState<UploadProgress | null>(null);
   const [transferring, setTransferring] = useState(false);
   const [notice, setNotice] = useState("");
+  const [artworkFile, setArtworkFile] = useState<{ asset: string; file: File } | null>(null);
   const [error, setError] = useState("");
   const operation = useRef<CandidateOperation | null>(null);
   const lock = useRef(false);
@@ -80,10 +86,10 @@ export function useEditTrackCandidates(submission: string, onStagedChange: (valu
     };
   }, [refresh, refreshCapabilities, storageKey]);
 
-  const hasCandidate = Boolean(state?.candidates.length);
-  const staged = hasCandidate || busy || !!pending;
-  useEffect(() => { onStagedChange(staged); }, [onStagedChange, staged]);
-  useEffect(() => () => onStagedChange(false), [onStagedChange]);
+  const hasCandidate = Boolean(state?.candidates.length || state?.clip);
+  const requestPending = busy || !!pending;
+  useEffect(() => { onMediaRequestPending(requestPending); }, [onMediaRequestPending, requestPending]);
+  useEffect(() => () => onMediaRequestPending(false), [onMediaRequestPending]);
 
   useEffect(() => {
     if (!hasCandidate || busy || pending) return;
@@ -110,10 +116,13 @@ export function useEditTrackCandidates(submission: string, onStagedChange: (valu
   async function send(command: CandidateOperation, signal: AbortSignal) {
     store(command);
     try {
-      const result = await candidateRequest<{ asset_id?: string; track_id?: string; revision: number }>(submission, command, signal);
+      const result = await candidateRequest<{ asset_id?: string; track_id?: string; revision: number; mode?: string; review_id?: string;
+        disposition?: "published_owner_draft"; package?: PublishedMediaDraft }>(submission, command, signal);
       if (!Number.isSafeInteger(result.revision) || result.revision < command.revision ||
         ((command.action === "reserve" || command.action === "preview") && !result.asset_id) ||
-        (command.action === "commit" && !result.track_id)) {
+        (command.action === "commit" && (!result.track_id || result.mode !== command.mode || (command.mode === "review" && !result.review_id) ||
+          (result.disposition === "published_owner_draft" && (command.source === "saved" || result.package?.master !== command.master ||
+            result.package?.waveform !== command.waveform || result.package?.preview !== command.preview || result.package?.artwork !== command.artwork))))) {
         throw new Error("The change could not be confirmed. Retry the same request.");
       }
       store(null);
@@ -125,8 +134,9 @@ export function useEditTrackCandidates(submission: string, onStagedChange: (valu
     }
   }
 
-  async function upload(asset: string, file: File, resume: boolean, signal: AbortSignal) {
+  async function upload(asset: string, file: File, kind: CandidateKind, resume: boolean, signal: AbortSignal) {
     signal.throwIfAborted();
+    if (kind === "artwork") setArtworkFile({ asset, file });
     const controller = new AbortController();
     transfer.current = controller;
     setTransferring(true);
@@ -166,7 +176,7 @@ export function useEditTrackCandidates(submission: string, onStagedChange: (valu
       chosen.current = file;
       const result = await send({ action: "reserve", kind, filename: file.name, bytes: file.size,
         revision: current.revision, key: crypto.randomUUID() }, signal);
-      await upload(result.asset_id!, file, false, signal);
+      await upload(result.asset_id!, file, kind, false, signal);
     });
   }
 
@@ -174,33 +184,35 @@ export function useEditTrackCandidates(submission: string, onStagedChange: (valu
     void run(async signal => {
       const current = await refresh(signal);
       const stored = current.candidates.find(item => item.asset.id === candidate.asset.id);
-      if (!stored || stored.stale || stored.asset.state !== "reserved") throw new Error("This reservation is no longer active.");
+      if (!stored || stored.stale || stored.asset.state !== "reserved" || !["source_master", "artwork"].includes(stored.asset.kind)) throw new Error("This reservation is no longer active.");
       if (stored.asset.filename !== file.name || (stored.asset.bytes && stored.asset.bytes !== file.size)) {
         throw new Error("Choose the same file that started this reservation.");
       }
-      await upload(stored.asset.id, file, true, signal);
+      await upload(stored.asset.id, file, stored.asset.kind as CandidateKind, true, signal);
     });
   }
 
-  function update(build: (revision: number) => CandidateOperation, success: string) {
+  function update(build: (revision: number) => CandidateOperation, success = "") {
     void run(async signal => {
       const current = await refresh(signal);
       const command = build(current.revision);
-      await send(command, signal);
-      setNotice(success);
+      const result = await send(command, signal);
+      setNotice(command.action !== "commit" ? success : result.disposition === "published_owner_draft" ? publishedDraftSaved
+        : command.mode === "review" ? replacementSubmitted : draftSaved);
       if (command.action === "commit") router.refresh();
     });
   }
 
-  function abandon(candidate: Candidate) {
+  function abandon(asset: string, source: CandidateSource = "replacement") {
     void run(async signal => {
       const current = await refresh(signal);
       const result = await candidateRequest<{ asset_id: string; status: string }>(submission,
-        { action: "abandon", asset: candidate.asset.id, revision: current.revision }, signal);
-      if (result.asset_id !== candidate.asset.id || result.status !== "abandoned") {
+        { action: "abandon", asset, source, revision: current.revision }, signal);
+      if (result.asset_id !== asset || result.status !== "abandoned") {
         throw new Error("Discard could not be confirmed. Check staged media before trying again.");
       }
-      setNotice("Staged file discarded.");
+      setArtworkFile(previous => previous?.asset === asset ? null : previous);
+      setNotice(source === "saved" ? "Staged clip discarded." : "Staged file discarded.");
     });
   }
 
@@ -211,10 +223,11 @@ export function useEditTrackCandidates(submission: string, onStagedChange: (valu
       const result = await send(command, signal);
       if (command.action === "reserve") {
         const file = chosen.current;
-        if (file && file.name === command.filename && file.size === command.bytes) await upload(result.asset_id!, file, true, signal);
+        if (file && file.name === command.filename && file.size === command.bytes) await upload(result.asset_id!, file, command.kind, true, signal);
         else setNotice("Reservation recovered. Reselect the original file to resume.");
       } else if (command.action === "commit") {
-        setNotice("Media draft saved. Track details use the separate Save draft button.");
+        setNotice(result.disposition === "published_owner_draft" ? publishedDraftSaved
+          : command.mode === "review" ? replacementSubmitted : draftSaved);
         router.refresh();
       } else setNotice("Request confirmed. Check the updated processing status.");
     }, true);
@@ -226,7 +239,7 @@ export function useEditTrackCandidates(submission: string, onStagedChange: (valu
   }
 
   return {
-    state, capabilities, readError, busy, pending, progress, transferring, notice, error,
+    state, capabilities, readError, busy, pending, progress, transferring, notice, error, artworkFile,
     reserve, resume, update, abandon, retryPending, checkStatus, pause: () => transfer.current?.abort(),
   };
 }

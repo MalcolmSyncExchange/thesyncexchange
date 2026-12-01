@@ -52,6 +52,14 @@ const stagedMaster = { ...master, id: "40441111-1111-4111-8111-111111111111", ac
 const stagedWaveform = { ...waveform, id: "40442222-2222-4222-8222-222222222222", accepted: false, source_id: stagedMaster.id };
 const stagedClip = { ...generated, id: "40443333-3333-4333-8333-333333333333", accepted: false, source_id: stagedMaster.id };
 const stagedJob = { id: "40445555-5555-4555-8555-555555555555", state: "failed", asset_id: stagedClip.id, retryable: true, attempt: 1, max_attempts: 3 };
+const savedClipAsset = { ...generated, id: "40446666-1111-4111-8111-111111111111", accepted: false };
+const savedClipJob = { id: "40446666-2222-4222-8222-222222222222", state: "failed", retryable: true };
+const stagedArtwork = { id: "40449999-1111-4111-8111-111111111111", kind: "artwork", state: "ready",
+  filename: "Replacement sunset.png", accepted: false };
+let clipCandidate = null;
+let artworkCandidate = null;
+let published = false;
+let publishedDraft = null;
 const stagedDerivedPath = "fixture/" + stagedWaveform.id;
 let candidate = null;
 let candidateRevision = 3;
@@ -78,6 +86,7 @@ originalWav.writeUInt16LE(2, 32); originalWav.writeUInt16LE(16, 34);
 originalWav.write("data", 36); originalWav.writeUInt32LE(originalWav.length - 44, 40);
 const syntheticOriginalUrl = "https://private-media.fixture.invalid/original.wav";
 const art = await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320"><defs><linearGradient id="g"><stop stop-color="#182849"/><stop offset="1" stop-color="#0d787d"/></linearGradient></defs><rect width="320" height="320" fill="url(#g)"/><circle cx="178" cy="142" r="79" fill="#ffd0a9" opacity=".82"/><path d="M0 252 L119 151 L208 210 L320 128 L320 320 H0 Z" fill="#152c43"/></svg>')).png().toBuffer();
+const replacementArt = await sharp({ create: { width: 320, height: 320, channels: 3, background: "#c07645" } }).png().toBuffer();
 let managedState = {
   submission_id: mediaId, track_id: trackId, track_slug: track.slug, revision: 3,
   source: master, current_source: master, preview: generated, artwork: null, waveform,
@@ -133,29 +142,80 @@ const fixture = await startAuthFixture({
     }
     if (owner && body.p_submission === mediaId) {
       switch (op) {
-        case "media_edit_candidate_read":
-          return json({ submission_id: mediaId, revision: candidateRevision, candidates: candidate ? [candidate] : [] });
+        case "media_edit_saved_read":
+          return json({ submission_id: mediaId, revision: candidateRevision, candidates: [candidate, artworkCandidate].filter(Boolean),
+            clip: clipCandidate, published_owner_draft: publishedDraft, published_replacement_review: published ? "unavailable" : "supported" });
         case "media_edit_candidate_reserve": {
           mediaWrites.push({ op, body });
           if (reservation?.key === body.p_key) return json(reservation.result);
-          if (candidate || body.p_revision !== candidateRevision || body.p_kind !== "source_master") return json({ code: "40001" }, 409);
-          candidate = { asset: { ...stagedMaster, state: "reserved" }, stale: false, waveform: null, previews: [], jobs: [] };
-          reservation = { key: body.p_key, result: { asset_id: stagedMaster.id, revision: ++candidateRevision,
+          const artwork = body.p_kind === "artwork";
+          if ((artwork ? artworkCandidate : candidate) || body.p_revision !== candidateRevision) return json({ code: "40001" }, 409);
+          const asset = artwork ? stagedArtwork : stagedMaster;
+          const item = { asset: { ...asset, state: "reserved" }, stale: false, waveform: null, previews: [], jobs: [] };
+          if (artwork) artworkCandidate = item;
+          else candidate = item;
+          reservation = { key: body.p_key, result: { asset_id: asset.id, revision: ++candidateRevision,
             expires_at: new Date(Date.now() + 60000).toISOString() } };
           if (simulateReserveLoss) { simulateReserveLoss = false; return json({ code: "PGRST002" }, 503); }
           return json(reservation.result);
         }
-        case "media_edit_candidate_upload":
-          if (body.p_asset !== candidate?.asset.id) return json({ code: "42501" }, 403);
+        case "media_edit_candidate_upload": {
+          const artwork = body.p_asset === artworkCandidate?.asset.id;
+          const item = artwork ? artworkCandidate : candidate;
+          const asset = artwork ? stagedArtwork : stagedMaster;
+          const fileBytes = artwork ? replacementArt.length : originalWav.length;
+          if (body.p_asset !== item?.asset.id) return json({ code: "42501" }, 403);
           if (body.p_observe) {
-            if (bytesUploaded !== originalWav.length) return json({ code: "22023" }, 400);
-            candidate = { ...candidate, asset: stagedMaster, waveform: stagedWaveform };
+            if (bytesUploaded !== fileBytes) return json({ code: "22023" }, 400);
+            if (artwork) artworkCandidate = { ...item, asset };
+            else candidate = { ...item, asset, waveform: stagedWaveform };
             candidateRevision++;
-            return json({ asset_id: stagedMaster.id, state: "uploaded" });
+            return json({ asset_id: asset.id, state: "uploaded" });
           }
-          return json({ asset_id: stagedMaster.id, bucket: "submission-source",
-            path: `${fixture.artist.id}/${mediaId}/${stagedMaster.id}/original`, upsert: false,
-            expires_at: reservation.result.expires_at, maximum_bytes: originalWav.length });
+          return json({ asset_id: asset.id, bucket: artwork ? "submission-artwork" : "submission-source",
+            path: `${fixture.artist.id}/${mediaId}/${asset.id}/original`, upsert: false,
+            expires_at: reservation.result.expires_at, maximum_bytes: fileBytes });
+        }
+        case "media_edit_saved_preview": {
+          mediaWrites.push({ op, body });
+          if (body.p_master !== managedState.source.id || body.p_revision !== candidateRevision || body.p_end - body.p_start !== 30000) {
+            return json({ code: "22023" }, 400);
+          }
+          clipCandidate = { asset: { ...savedClipAsset, state: "failed", start_ms: body.p_start, end_ms: body.p_end },
+            master_id: master.id, stale: false, job: savedClipJob };
+          return json({ asset_id: clipCandidate.asset.id, revision: ++candidateRevision });
+        }
+        case "media_edit_saved_retry":
+          mediaWrites.push({ op, body });
+          if (body.p_preview !== clipCandidate?.asset.id || body.p_job !== savedClipJob.id || body.p_revision !== candidateRevision || clipCandidate.stale) {
+            return json({ code: "40001" }, 409);
+          }
+          clipCandidate = { ...clipCandidate, asset: { ...clipCandidate.asset, state: "ready" }, job: { ...savedClipJob, state: "succeeded" } };
+          return json({ revision: ++candidateRevision });
+        case "media_edit_saved_abandon":
+          mediaWrites.push({ op, body });
+          if (body.p_preview !== clipCandidate?.asset.id || body.p_revision !== candidateRevision) return json({ code: "40001" }, 409);
+          clipCandidate = null;
+          return json({ asset_id: body.p_preview, status: "abandoned", revision: ++candidateRevision });
+        case "media_edit_saved_commit":
+          mediaWrites.push({ op, body });
+          if (body.p_mode !== "draft" || body.p_revision !== candidateRevision) return json({ code: "40001" }, 409);
+          if (body.p_preview) {
+            if (body.p_preview !== clipCandidate?.asset.id || body.p_master !== managedState.source.id ||
+              body.p_waveform !== managedState.waveform.id || clipCandidate.stale || clipCandidate.asset.state !== "ready" || body.p_artwork !== null) {
+              return json({ code: "22023" }, 400);
+            }
+            const clip = clipCandidate.asset;
+            managedState = { ...managedState, preview: clip, selection: { start_ms: clip.start_ms, end_ms: clip.end_ms },
+              derivatives: [managedState.waveform, clip] };
+            clipCandidate = null;
+          } else {
+            if (body.p_artwork !== artworkCandidate?.asset.id || body.p_master !== null || body.p_waveform !== null ||
+              artworkCandidate.asset.state !== "ready") return json({ code: "22023" }, 400);
+            managedState = { ...managedState, artwork: artworkCandidate.asset };
+            artworkCandidate = null;
+          }
+          return json({ track_id: trackId, revision: ++candidateRevision, mode: "draft" });
         case "media_edit_candidate_preview":
           mediaWrites.push({ op, body });
           if (body.p_asset !== candidate?.asset.id || body.p_revision !== candidateRevision || body.p_end - body.p_start !== 30000) {
@@ -174,13 +234,26 @@ const fixture = await startAuthFixture({
           return json({ revision: ++candidateRevision });
         case "media_edit_candidate_commit":
           mediaWrites.push({ op, body });
-          if (body.p_mode !== "draft" || body.p_master !== stagedMaster.id || body.p_waveform !== stagedWaveform.id ||
+          if (!["draft", "review"].includes(body.p_mode) || body.p_master !== stagedMaster.id || body.p_waveform !== stagedWaveform.id ||
             body.p_preview !== stagedClip.id || body.p_artwork !== null || body.p_revision !== candidateRevision) return json({ code: "22023" }, 400);
+          if (published) {
+            if (body.p_mode === "review") return json({ code: "55000", message: "PUBLISHED_REPLACEMENT_REVIEW_UNAVAILABLE" }, 409);
+            const mediaPackage = { master: body.p_master, waveform: body.p_waveform, preview: body.p_preview,
+              artwork: body.p_artwork, start_ms: candidate.previews[0].start_ms, end_ms: candidate.previews[0].end_ms };
+            publishedDraft = { ...mediaPackage, stale: false };
+            return json({ track_id: trackId, revision: ++candidateRevision, mode: "draft",
+              disposition: "published_owner_draft", package: mediaPackage });
+          }
           managedState = { ...managedState, source: candidate.asset, waveform: candidate.waveform, preview: candidate.previews[0],
             selection: { start_ms: candidate.previews[0].start_ms, end_ms: candidate.previews[0].end_ms },
             files: [{ asset: candidate.asset, role: "master", retired: false }], derivatives: [candidate.waveform, ...candidate.previews] };
           candidate = null;
-          return json({ track_id: trackId, revision: ++candidateRevision, mode: "draft" });
+          if (body.p_mode === "review") {
+            managedState = { ...managedState, review: { id: trackId, state: "pending" } };
+            track.status = "pending_review";
+          }
+          return json({ track_id: trackId, revision: ++candidateRevision, mode: body.p_mode,
+            ...(body.p_mode === "review" ? { review_id: trackId } : {}) });
       }
     }
     if (op === "media_submission_status" && owner) return json({ reads: true, drafts: true, uploads: true, processing: true });
@@ -356,7 +429,7 @@ try {
     const savedPreview = assets.getByRole("link", { name: "Open saved Buyer Preview", exact: true });
     await expect(savedPreview).toHaveAttribute("href", detail + "/preview");
     await expect(assets.getByRole("link", { name: "Manage artwork", exact: true })).toHaveAttribute("href", "/artist/uploads?draft=" + mediaId);
-    await expect(assets.locator("input[type=file]")).toHaveCount(1);
+    await expect(assets.locator("input[type=file]")).toHaveCount(2);
     await expect(assets.getByLabel("Stage replacement master")).toBeVisible();
 
     let signs = 0;
@@ -581,6 +654,46 @@ try {
     await expect(actions.getByRole("status")).toHaveText("No unsaved changes");
   });
 
+  async function mockTus(file, tusOrigin, tusLocation, bucket, assetId) {
+    bytesUploaded = 0;
+    const cors = {
+      "access-control-allow-origin": origin, "access-control-allow-methods": "POST, PATCH, HEAD, OPTIONS",
+      "access-control-allow-headers": "authorization,tus-resumable,x-upsert,upload-length,upload-metadata,upload-offset,content-type",
+      "access-control-expose-headers": "location,upload-offset,upload-length",
+    };
+    const tusRoute = url => url.href === tusOrigin || url.href === tusLocation;
+    await page.route(tusRoute, route => {
+      const request = route.request();
+      if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+      assert.match(request.headers().authorization, /^Bearer /);
+      assert.equal(request.headers()["x-upsert"], "false");
+      if (request.method() === "POST") {
+        assert.equal(request.url(), tusOrigin);
+        assert.equal(Number(request.headers()["upload-length"]), file.length);
+        const metadata = Object.fromEntries(request.headers()["upload-metadata"].split(",").map(entry => {
+          const [key, encoded] = entry.split(" ");
+          return [key, Buffer.from(encoded, "base64").toString()];
+        }));
+        assert.equal(metadata.bucketName, bucket);
+        assert.equal(metadata.objectName, `${fixture.artist.id}/${mediaId}/${assetId}/original`);
+        assert.equal(metadata.cacheControl, "0");
+        return route.fulfill({ status: 201, headers: { ...cors, location: tusLocation } });
+      }
+      if (request.method() === "PATCH") {
+        assert.equal(request.url(), tusLocation);
+        assert.equal(Number(request.headers()["upload-offset"]), bytesUploaded);
+        const data = request.postDataBuffer();
+        assert.deepEqual(data, file.subarray(bytesUploaded, bytesUploaded + data.length));
+        bytesUploaded += data.length;
+        return route.fulfill({ status: 204, headers: { ...cors, "upload-offset": String(bytesUploaded) } });
+      }
+      assert.equal(request.method(), "HEAD");
+      return route.fulfill({ status: 200, headers: { ...cors,
+        "upload-offset": String(bytesUploaded), "upload-length": String(file.length) } });
+    });
+    return tusRoute;
+  }
+
   await check("Stages and retries a private replacement then saves only its exact ready draft package", async () => {
     const mediaBefore = managedState;
     const writesBefore = writes.length;
@@ -597,32 +710,7 @@ try {
     });
     await page.route(stagedOriginalUrl, route => route.fulfill({ body: originalWav, contentType: "audio/wav",
       headers: { "access-control-allow-origin": origin } }));
-    const cors = {
-      "access-control-allow-origin": origin, "access-control-allow-methods": "POST, PATCH, HEAD, OPTIONS",
-      "access-control-allow-headers": "authorization,tus-resumable,x-upsert,upload-length,upload-metadata,upload-offset,content-type",
-      "access-control-expose-headers": "location,upload-offset,upload-length",
-    };
-    const tusRoute = url => url.href === tusOrigin || url.href === tusLocation;
-    await page.route(tusRoute, route => {
-      const request = route.request();
-      if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
-      assert.match(request.headers().authorization, /^Bearer /);
-      assert.equal(request.headers()["x-upsert"], "false");
-      if (request.method() === "POST") {
-        assert.equal(request.url(), tusOrigin);
-        assert.equal(Number(request.headers()["upload-length"]), originalWav.length);
-        return route.fulfill({ status: 201, headers: { ...cors, location: tusLocation } });
-      }
-      if (request.method() === "PATCH") {
-        assert.equal(request.url(), tusLocation);
-        assert.equal(Number(request.headers()["upload-offset"]), bytesUploaded);
-        bytesUploaded += request.postDataBuffer().length;
-        return route.fulfill({ status: 204, headers: { ...cors, "upload-offset": String(bytesUploaded) } });
-      }
-      assert.equal(request.method(), "HEAD");
-      return route.fulfill({ status: 200, headers: { ...cors,
-        "upload-offset": String(bytesUploaded), "upload-length": String(originalWav.length) } });
-    });
+    const tusRoute = await mockTus(originalWav, tusOrigin, tusLocation, "submission-source", stagedMaster.id);
     try {
       await page.goto(origin + edit + "?fixture=stage");
       const staged = page.getByRole("region", { name: "Staged media", exact: true });
@@ -664,7 +752,7 @@ try {
       await previewRetry.click();
       await expect(staged.getByRole("button", { name: "Play generated clip" })).toBeVisible();
       await expect(mediaSave).toBeEnabled();
-      await expect(submit).toBeDisabled();
+      await expect(submit).toBeEnabled();
       assert.equal(writes.length, writesBefore);
       assert.equal(track.description, draftBefore);
       for (const [width, height, scheme] of [[1440, 1000, "light"], [390, 844, "dark"]]) {
@@ -699,6 +787,202 @@ try {
       await page.unroute(stagedSigningUrl);
       await page.unroute(stagedOriginalUrl);
       await page.emulateMedia({ colorScheme: "light" });
+      await page.setViewportSize({ width: 390, height: 844 });
+    }
+  });
+
+  async function captureStagedControl(control, label, viewports = [[1440, 1000, "light"], [390, 844, "dark"]]) {
+    for (const [width, height, scheme] of viewports) {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme: scheme });
+      await control.evaluate(element => element.scrollIntoView({ block: "center", behavior: "instant" }));
+      const bounds = await control.boundingBox();
+      assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width && bounds.y >= 0 && bounds.y + bounds.height <= height);
+      await page.screenshot({ path: path.join(output, `${label}-${width}-${scheme}.png`) });
+    }
+  }
+
+  await check("Saved-master clip stages, rejects stale state, retries its exact job and saves without changing the master", async () => {
+    const before = managedState;
+    const beforeWrites = writes.length;
+    const firstMediaWrite = mediaWrites.length;
+    const beforeDescription = track.description;
+    const privateClipRoute = origin + "/api/media/" + mediaId + "/" + savedClipAsset.id;
+    let privateClipRequests = 0;
+    await page.route(privateClipRoute, route => {
+      privateClipRequests++;
+      return route.fulfill({ body: originalWav, contentType: "audio/wav" });
+    });
+    try {
+      await page.setViewportSize({ width: 320, height: 844 });
+      await page.goto(origin + edit + "?fixture=saved-clip#staged-media");
+      const staged = page.getByRole("region", { name: "Staged media", exact: true });
+      const choose = staged.getByRole("button", { name: "Choose new clip", exact: true });
+      assert.ok((await choose.boundingBox()).height >= 44);
+      await choose.tap();
+      const region = staged.getByRole("slider", { name: "Preview region start", exact: true });
+      const regenerate = staged.getByRole("button", { name: "Generate preview", exact: true });
+      const retry = staged.getByRole("button", { name: "Retry clip processing", exact: true });
+      const mediaSave = staged.getByRole("button", { name: "Save media draft", exact: true });
+      await region.press("Shift+ArrowRight");
+      await expect(staged.getByText(/Selected region · 0:13.000 to 0:43.000/)).toBeVisible();
+      await regenerate.tap();
+      await expect(retry).toBeEnabled();
+      assert.equal(managedState.preview.id, generated.id);
+      clipCandidate = { ...clipCandidate, stale: true };
+      candidateRevision++;
+      await staged.getByRole("button", { name: "Check staged status" }).tap();
+      await expect(staged.getByText(/This staged clip is out of date/)).toBeVisible();
+      await expect(mediaSave).toBeDisabled();
+      await expect(retry).toHaveCount(0);
+      await staged.getByRole("button", { name: "Discard staged clip", exact: true }).tap();
+      await expect(staged.getByText("Staged clip discarded.")).toBeVisible();
+      assert.equal(clipCandidate, null);
+      assert.equal(mediaWrites.at(-1).body.p_preview, savedClipAsset.id);
+      await regenerate.tap();
+      await expect(retry).toBeEnabled();
+      await retry.tap();
+      await expect(staged.getByRole("button", { name: "Play generated clip", exact: true })).toBeEnabled();
+      assert.equal(mediaWrites.at(-1).body.p_preview, savedClipAsset.id);
+      assert.equal(mediaWrites.at(-1).body.p_job, savedClipJob.id);
+      await staged.getByRole("button", { name: "Play generated clip", exact: true }).press("Enter");
+      await expect.poll(() => privateClipRequests).toBeGreaterThan(0);
+      await staged.getByRole("button", { name: "Pause generated clip", exact: true }).press("Enter");
+      await expect(save).toBeEnabled();
+      await expect(submit).toBeEnabled();
+      {
+        const description = page.getByLabel("Description");
+        await description.fill("A clip-only draft leaves these details unsaved.");
+        await captureStagedControl(staged.getByRole("slider", { name: "Preview region start" }), "saved-master-clip");
+        await mediaSave.tap();
+        await expect(staged.getByText(/Media draft saved/)).toBeVisible();
+        await expect(description).toHaveValue("A clip-only draft leaves these details unsaved.");
+        await description.fill(beforeDescription);
+      }
+      assert.equal(managedState.source.id, master.id);
+      assert.equal(managedState.current_source.id, master.id);
+      assert.equal(managedState.waveform.id, waveform.id);
+      assert.equal(managedState.preview.id, savedClipAsset.id);
+      assert.equal(writes.length, beforeWrites);
+      assert.deepEqual(mediaWrites.slice(firstMediaWrite).map(call => call.op), ["media_edit_saved_preview", "media_edit_saved_abandon",
+        "media_edit_saved_preview", "media_edit_saved_retry", "media_edit_saved_commit"]);
+    } finally {
+      managedState = before;
+      clipCandidate = null;
+      await page.unroute(privateClipRoute);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.emulateMedia({ colorScheme: "light" });
+    }
+  });
+
+  await check("Artwork-only uses a private upload, shows the local image and saves null audio references", async () => {
+    const before = managedState;
+    const beforeWrites = writes.length;
+    const firstMediaWrite = mediaWrites.length;
+    const tusOrigin = fixture.url + "/storage/v1/upload/resumable";
+    const tusRoute = await mockTus(replacementArt, tusOrigin, tusOrigin + "/artwork", "submission-artwork", stagedArtwork.id);
+    try {
+      await page.setViewportSize({ width: 320, height: 844 });
+      await page.goto(origin + edit + "?fixture=artwork#staged-media");
+      const staged = page.getByRole("region", { name: "Staged media", exact: true });
+      await staged.getByLabel("Stage replacement artwork").setInputFiles({
+        buffer: replacementArt, name: stagedArtwork.filename, mimeType: "image/png",
+      });
+      const image = staged.getByRole("img", { name: "Staged cover artwork from this device" });
+      await expect(image).toHaveAttribute("src", /^blob:/);
+      await expect.poll(() => image.evaluate(element => element.naturalWidth)).toBe(320);
+      const mediaSave = staged.getByRole("button", { name: "Save media draft", exact: true });
+      await expect(mediaSave).toBeEnabled();
+      assert.ok((await mediaSave.boundingBox()).height >= 44);
+      assert.equal(bytesUploaded, replacementArt.length);
+      assert.equal(managedState.artwork, before.artwork);
+      assert.equal(managedState.preview.id, generated.id);
+      await captureStagedControl(image, "artwork-only");
+      await mediaSave.tap();
+      await expect(staged.getByText(/Media draft saved/)).toBeVisible();
+      await expect(assets.getByText(new RegExp(stagedArtwork.filename.replace(".", "\\.")))).toBeVisible();
+      assert.equal(managedState.artwork.id, stagedArtwork.id);
+      assert.equal(managedState.source.id, master.id);
+      assert.equal(managedState.preview.id, generated.id);
+      assert.equal(writes.length, beforeWrites);
+      const [reserveCall, commitCall] = mediaWrites.slice(firstMediaWrite);
+      assert.equal(reserveCall.body.p_kind, "artwork");
+      assert.equal(commitCall.op, "media_edit_saved_commit");
+      assert.deepEqual([commitCall.body.p_master, commitCall.body.p_waveform, commitCall.body.p_preview, commitCall.body.p_artwork],
+        [null, null, null, stagedArtwork.id]);
+    } finally {
+      managedState = before;
+      artworkCandidate = null;
+      await page.unroute(tusRoute);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.emulateMedia({ colorScheme: "light" });
+    }
+  });
+
+  await check("Published replacement restores its private draft after refresh and leaves current audio and normal review alone", async () => {
+    const before = managedState;
+    const beforeStatus = track.status;
+    const count = writes.length;
+    const privateClip = { ...stagedClip, start_ms: 24000, end_ms: 54000 };
+    published = true;
+    track.status = "approved";
+    candidate = { asset: stagedMaster, stale: false, waveform: stagedWaveform, previews: [privateClip], jobs: [] };
+    try {
+      await page.goto(origin + edit + "?fixture=published#staged-media");
+      const staged = page.getByRole("region", { name: "Staged media", exact: true });
+      await expect(staged.getByRole("link", { name: "contact THE SEC team" })).toHaveAttribute("href", "/account/support");
+      await expect(staged.getByRole("button", { name: "Submit replacement for audio review" })).toHaveCount(0);
+      const mediaSave = staged.getByRole("button", { name: "Save media draft", exact: true });
+      await expect(mediaSave).toBeEnabled();
+      await mediaSave.tap();
+      const notice = staged.getByText("Draft saved. Your published audio is unchanged.", { exact: true });
+      await expect(notice).toBeVisible();
+      await expect(mediaSave).toBeDisabled();
+      await page.reload();
+      await expect(notice).toBeVisible();
+      await expect(staged.getByText(/Selected region · 0:24.000 to 0:54.000/)).toBeVisible();
+      await expect(staged.getByRole("button", { name: "Play generated clip", exact: true })).toBeVisible();
+      await expect(mediaSave).toBeDisabled();
+      await expect(save).toBeEnabled();
+      await expect(submit).toBeEnabled();
+      assert.equal(managedState, before);
+      assert.equal(writes.length, count);
+      assert.equal(mediaWrites.at(-1).body.p_mode, "draft");
+      await captureStagedControl(notice, "published-private-draft");
+    } finally {
+      published = false;
+      publishedDraft = null;
+      track.status = beforeStatus;
+      candidate = null;
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.emulateMedia({ colorScheme: "light" });
+    }
+  });
+
+  await check("An eligible full replacement can enter audio review separately from ordinary track edits", async () => {
+    const before = managedState;
+    const beforeStatus = track.status;
+    const beforeWrites = writes.length;
+    candidate = { asset: stagedMaster, stale: false, waveform: stagedWaveform, previews: [stagedClip], jobs: [] };
+    try {
+      await page.setViewportSize({ width: 320, height: 844 });
+      await page.goto(origin + edit + "?fixture=replacement-review#staged-media");
+      const staged = page.getByRole("region", { name: "Staged media", exact: true });
+      const review = staged.getByRole("button", { name: "Submit replacement for audio review", exact: true });
+      await expect(review).toBeEnabled();
+      const bounds = await review.boundingBox();
+      assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 320 && bounds.height >= 44);
+      await expect(submit).toBeEnabled();
+      await review.press("Enter");
+      await expect(staged.getByText("Replacement sent for audio review. Published audio has not changed.")).toBeVisible();
+      await expect(assets.getByText("Audio review pending")).toBeVisible();
+      assert.equal(mediaWrites.at(-1).body.p_mode, "review");
+      assert.equal(managedState.current_source.id, before.current_source.id);
+      assert.equal(writes.length, beforeWrites);
+    } finally {
+      managedState = before;
+      track.status = beforeStatus;
+      candidate = null;
       await page.setViewportSize({ width: 390, height: 844 });
     }
   });

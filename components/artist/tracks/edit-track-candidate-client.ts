@@ -4,10 +4,32 @@ import { resumableUpload } from "@/lib/media/resumable-upload.mjs";
 import { uploadRequestMessage } from "@/lib/media/submission-draft";
 import { createBrowserSupabaseClient } from "@/services/supabase/client";
 
+export type CandidateSource = "replacement" | "saved";
 export type CandidateKind = "source_master" | "artwork";
 export type CandidateJob = { id: string; asset_id: string; state: string; retryable: boolean; attempt: number; max_attempts: number };
 export type Candidate = { asset: ArtistMediaAsset; stale: boolean; waveform: ArtistMediaAsset | null; previews: ArtistMediaAsset[]; jobs: CandidateJob[] };
-export type CandidateRead = { submission_id: string; revision: number; candidates: Candidate[] };
+export type SavedClipCandidate = {
+  asset: ArtistMediaAsset;
+  master_id: string;
+  stale: boolean;
+  job: Pick<CandidateJob, "id" | "state" | "retryable"> | null;
+};
+export type PublishedMediaDraft = {
+  master: string;
+  waveform: string;
+  preview: string;
+  artwork: string | null;
+  start_ms: number;
+  end_ms: number;
+};
+export type CandidateRead = {
+  submission_id: string;
+  revision: number;
+  candidates: Candidate[];
+  clip: SavedClipCandidate | null;
+  published_replacement_review: "supported" | "unavailable";
+  published_owner_draft: (PublishedMediaDraft & { stale: boolean }) | null;
+};
 export type UploadCapabilities = { drafts: boolean; uploads: boolean; processing: boolean };
 export type UploadProgress = { bytes: number; total: number; stage: string };
 
@@ -15,14 +37,14 @@ type Revision = { revision: number };
 type Operation = Revision & { key: string };
 export type CandidateOperation = Operation & (
   | { action: "reserve"; kind: CandidateKind; filename: string; bytes: number }
-  | { action: "preview"; asset: string; start: number; end: number }
-  | { action: "retry"; asset: string; job: string }
-  | { action: "commit"; master: string; waveform: string; preview: string; artwork: string | null; mode: "draft" }
+  | { action: "preview"; source?: CandidateSource; asset: string; start: number; end: number }
+  | { action: "retry"; source?: CandidateSource; asset: string; job: string }
+  | { action: "commit"; source?: CandidateSource; master: string | null; waveform: string | null; preview: string | null; artwork: string | null; mode: "draft" | "review" }
 );
 export type CandidateCommand = CandidateOperation
   | { action: "read" }
   | { action: "observe" | "destination"; asset: string }
-  | ({ action: "abandon"; asset: string } & Revision);
+  | ({ action: "abandon"; source?: CandidateSource; asset: string } & Revision);
 
 type Destination = Parameters<typeof resumableUpload>[0]["destination"];
 type Observed = { asset_id: string; state: string };
@@ -30,6 +52,7 @@ type Observed = { asset_id: string; state: string };
 export class CandidateRequestError extends Error {
   constructor(readonly status: number, readonly code: string, action: string) {
     super(code === "DRAFT_PROCESSING_ACTIVE" ? "Processing is still active. Check the staged media again when it finishes."
+      : code === "PUBLISHED_REPLACEMENT_REVIEW_UNAVAILABLE" ? "Published replacement review is unavailable here. Save a private draft and contact THE SEC team."
       : uploadRequestMessage(code, action === "observe" ? "confirm" : action));
   }
 }

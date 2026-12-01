@@ -10,6 +10,12 @@ import { activeMaster, currentMedia } from "@/lib/media/upload-progress.mjs";
 import { readEditTrackMediaSnapshot } from "@/services/media/edit-track-snapshot";
 import { readUploads } from "@/services/media/uploads";
 
+export type SavedClipSource = {
+  source: ArtistMediaAsset;
+  waveformId: string;
+  selection: { start_ms: number; end_ms: number };
+};
+
 type TrackPlayer = {
   source: ArtistMediaAsset;
   waveformUrl: string;
@@ -31,6 +37,7 @@ export type EditTrackMedia =
       problem?: string;
       review: "pending" | "approved" | "rejected" | null;
       waveformUrl?: string;
+      savedClipSource?: SavedClipSource;
       player?: TrackPlayer;
     };
 
@@ -73,14 +80,17 @@ export async function getEditTrackMedia(trackId: string): Promise<EditTrackMedia
     if (source?.kind !== "source_master" || source.state !== "ready" || !uuid.safeParse(source.id).success ||
       typeof duration !== "number" || !Number.isSafeInteger(duration) ||
       duration < MEDIA_PROFILES.source.minDurationUs || duration > MEDIA_PROFILES.source.maxDurationUs ||
-      waveform?.kind !== "waveform" || waveform.state !== "ready" || !uuid.safeParse(waveform.id).success) return detail;
+      waveform?.kind !== "waveform" || waveform.state !== "ready" || waveform.source_id !== source.id || !uuid.safeParse(waveform.id).success) return detail;
 
     const waveformUrl = `/api/media/${submission}/${waveform.id}`;
     const { start_ms, end_ms } = state.selection;
     const region = recordingSelection(duration, start_ms ?? 0, state.selection);
-    if (start_ms !== region.startMs || end_ms !== region.endMs) return { ...detail, waveformUrl };
-    return { ...detail, waveformUrl, player: {
-      source: { id: source.id, kind: source.kind, state: source.state, duration_us: duration, accepted: source.accepted },
+    const playerSource = { id: source.id, kind: source.kind, state: source.state, duration_us: duration, accepted: source.accepted };
+    const savedClipSource: SavedClipSource | undefined = source.id === snapshot.saved.master?.id && waveform.id === snapshot.saved.waveform?.id
+      ? { source: playerSource, waveformId: waveform.id, selection: { start_ms: region.startMs, end_ms: region.endMs } } : undefined;
+    if (start_ms !== region.startMs || end_ms !== region.endMs) return { ...detail, waveformUrl, savedClipSource };
+    return { ...detail, waveformUrl, savedClipSource, player: {
+      source: playerSource,
       waveformUrl,
       selection: { start_ms, end_ms },
       preview: generated && { id: generated.id, kind: generated.kind, state: generated.state, accepted: generated.accepted,

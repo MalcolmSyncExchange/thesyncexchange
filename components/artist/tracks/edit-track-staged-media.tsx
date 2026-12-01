@@ -1,7 +1,8 @@
 "use client";
 
 import { AudioLines, FileImage, RotateCcw } from "lucide-react";
-import { useCallback, useState } from "react";
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ArtistInfo } from "@/components/artist/artist-info";
 import { RecordingPlayer } from "@/components/audio/recording-player";
@@ -12,7 +13,8 @@ import { recordingSelection } from "@/lib/media/preview-selection.mjs";
 import { mediaMessage, validateUploadFile } from "@/lib/media/upload-contract";
 import { humanBytes } from "@/lib/media/upload-progress.mjs";
 import type { Candidate, CandidateJob, CandidateKind } from "./edit-track-candidate-client";
-import { useEditTrackCandidates } from "./use-edit-track-candidates";
+import type { SavedClipSource } from "./edit-track-media-data";
+import { publishedDraftSaved, useEditTrackCandidates } from "./use-edit-track-candidates";
 
 type Region = { asset: string; start: number; end: number };
 
@@ -49,9 +51,25 @@ function StagedUpload({ label, kind, disabled, onFile }: {
   );
 }
 
-function StagedFile({ candidate, label, allowTransfer, allowDiscard, onResume, onDiscard }: {
+function PrivateArtworkPreview({ file }: { file: File }) {
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) return;
+    const selectedUrl = URL.createObjectURL(file);
+    setUrl(selectedUrl);
+    return () => URL.revokeObjectURL(selectedUrl);
+  }, [file]);
+
+  return url ? (
+    // eslint-disable-next-line @next/next/no-img-element -- The selected file stays in the browser.
+    <img src={url} alt="Staged cover artwork from this device" className="mt-3 size-24 rounded-md border border-border object-contain" />
+  ) : null;
+}
+
+function StagedFile({ candidate, label, artworkFile, allowTransfer, allowDiscard, onResume, onDiscard }: {
   candidate: Candidate;
   label: string;
+  artworkFile?: File;
   allowTransfer: boolean;
   allowDiscard: boolean;
   onResume: (file: File) => void;
@@ -69,6 +87,7 @@ function StagedFile({ candidate, label, allowTransfer, allowDiscard, onResume, o
           {stale ? "Staged file is out of date" : candidateStates[asset.state] || "Status unavailable"}
         </DomainStatus>
       </div>
+      {artworkFile && <PrivateArtworkPreview file={artworkFile} />}
       {asset.error_code && <p className="mt-2 text-sm text-muted-foreground">{mediaMessage(asset.error_code)}</p>}
       <div className="mt-2 flex flex-wrap gap-2">
         {!stale && asset.state === "reserved" && (asset.kind === "artwork" || asset.kind === "source_master") && (
@@ -84,46 +103,76 @@ function StagedFile({ candidate, label, allowTransfer, allowDiscard, onResume, o
   );
 }
 
-function isActive(job: CandidateJob) {
+function isActive(job: Pick<CandidateJob, "state">) {
   return ["queued", "retry_wait", "running"].includes(job.state);
 }
 
-export function EditTrackStagedMedia({ submission, eligible, hasUnsavedDetails, onStagedChange }: {
+export function EditTrackStagedMedia({ submission, eligible, savedClipSource, hasUnsavedDetails, savingDetails, onMediaRequestPending, onNavigate }: {
   submission: string;
   eligible: boolean;
+  savedClipSource?: SavedClipSource;
   hasUnsavedDetails: boolean;
-  onStagedChange: (value: boolean) => void;
+  savingDetails: boolean;
+  onMediaRequestPending: (value: boolean) => void;
+  onNavigate: (event: { preventDefault(): void }) => void;
 }) {
-  const lifecycle = useEditTrackCandidates(submission, onStagedChange);
+  const lifecycle = useEditTrackCandidates(submission, onMediaRequestPending);
   const [selection, setSelection] = useState<Region | null>(null);
+  const [editingSavedClip, setEditingSavedClip] = useState(false);
   const [selectionError, setSelectionError] = useState("");
+  const clipHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (editingSavedClip) clipHeading.current?.focus();
+  }, [editingSavedClip]);
   const selectRegion = useCallback((asset: string, start: number, end: number) => {
     setSelection(value => value?.asset === asset && value.start === start && value.end === end ? value : { asset, start, end });
   }, []);
   const master = lifecycle.state?.candidates.find(item => item.asset.kind === "source_master");
   const artwork = lifecycle.state?.candidates.find(item => item.asset.kind === "artwork");
-  const canAct = !!lifecycle.state && !lifecycle.readError && !!lifecycle.capabilities?.drafts && !lifecycle.busy && !lifecycle.pending;
+  const clip = lifecycle.state?.clip;
+  const clipJob = clip?.job;
+  const publishedDraft = lifecycle.state?.published_owner_draft;
+  const canAct = !!lifecycle.state && !lifecycle.readError && !!lifecycle.capabilities?.drafts &&
+    !savingDetails && !lifecycle.busy && !lifecycle.pending;
   const canUpload = canAct && eligible && !!lifecycle.capabilities?.uploads;
-  const source = master?.asset;
-  const waveform = master?.waveform;
+  const editingSaved = !master && !!savedClipSource && (editingSavedClip || !!clip);
+  const source = master?.asset ?? (editingSaved ? savedClipSource.source : undefined);
+  const waveformId = master ? master.waveform?.state === "ready" && master.waveform.source_id === source?.id ? master.waveform.id : undefined
+    : editingSaved ? savedClipSource.waveformId : undefined;
   const duration = source?.duration_us ?? 0;
-  const canPlay = source?.state === "ready" && waveform?.state === "ready" && waveform.source_id === source.id &&
-    !master?.stale && Number.isSafeInteger(duration) &&
+  const canPlay = source?.state === "ready" && !!waveformId && !master?.stale && Number.isSafeInteger(duration) &&
     duration >= MEDIA_PROFILES.source.minDurationUs && duration <= MEDIA_PROFILES.source.maxDurationUs;
-  const previews = master?.previews.filter(clip => clip.kind === "buyer_preview" && clip.source_id === source?.id) ?? [];
-  const recent = previews.at(-1);
+  const previews = master?.previews.filter(item => item.kind === "buyer_preview" && item.source_id === source?.id) ??
+    (clip && !clip.stale && clip.master_id === source?.id && clip.asset.source_id === source?.id ? [clip.asset] : []);
+  const restored = publishedDraft && !publishedDraft.stale && publishedDraft.master === source?.id &&
+    publishedDraft.waveform === waveformId ? previews.find(item => item.id === publishedDraft.preview) : undefined;
+  const recent = restored ?? previews.at(-1) ?? (editingSaved ? savedClipSource.selection : undefined);
   const initialSelection = canPlay
     ? recordingSelection(duration, recent?.start_ms ?? 0, { start_ms: recent?.start_ms ?? null, end_ms: recent?.end_ms ?? null })
     : null;
   const desired = selection && selection.asset === source?.id ? selection : initialSelection && { start: initialSelection.startMs, end: initialSelection.endMs };
-  const selectedPreview = desired && previews.findLast(clip => clip.start_ms === desired.start && clip.end_ms === desired.end);
+  const selectedPreview = desired && previews.findLast(item => item.start_ms === desired.start && item.end_ms === desired.end);
   const compatibleRegion = !!desired && (duration < 15_000_000 || desired.end % 100 === 0);
   const readyPreview = selectedPreview && selectedPreview.state === "ready" && (selectedPreview.duration_us ?? 0) > 0
     ? selectedPreview : undefined;
-  const previewJob = selectedPreview && master?.jobs.findLast(job => job.asset_id === selectedPreview.id);
-  const processing = Boolean(master?.jobs.some(isActive) || artwork?.jobs.some(isActive));
+  const previewJob = selectedPreview && (master ? master.jobs.findLast(job => job.asset_id === selectedPreview.id) : clip?.job);
+  const artworkId = artwork?.asset.id ?? null;
+  const packageAlreadySaved = !!(restored && readyPreview?.id === restored.id && publishedDraft?.artwork === artworkId);
+  const processing = Boolean(master?.jobs.some(isActive) || artwork?.jobs.some(isActive) || (clip?.job && isActive(clip.job)));
   const availableArtwork = !artwork || artwork.asset.state === "ready" && !artwork.stale;
-  const canSave = !!(canAct && eligible && canPlay && readyPreview && availableArtwork && !processing);
+  const exactAudio = canPlay && readyPreview && source && waveformId
+    ? { master: source.id, waveform: waveformId, preview: readyPreview.id } : null;
+  const artworkOnly = !master && !clip && !!artwork;
+  const activeCandidates = !!(master || clip || artwork);
+  const packageToSave = exactAudio ?? (artworkOnly ? { master: null, waveform: null, preview: null } : null);
+  const canSave = !!(canAct && eligible && availableArtwork && !processing && !packageAlreadySaved && packageToSave);
+  const supportsReplacementReview = !!master && lifecycle.state?.published_replacement_review === "supported";
+
+  function savePackage(mode: "draft" | "review") {
+    if (!canSave || !packageToSave || (mode === "review" && !supportsReplacementReview)) return;
+    lifecycle.update(revision => ({ action: "commit", source: master ? "replacement" : "saved",
+      ...packageToSave, artwork: artworkId, mode, revision, key: crypto.randomUUID() }));
+  }
 
   function choose(kind: CandidateKind, file: File, candidate?: Candidate) {
     setSelectionError("");
@@ -157,7 +206,7 @@ export function EditTrackStagedMedia({ submission, eligible, hasUnsavedDetails, 
         <ArtistInfo label="About staged media" compact>Staged media is private and separate from saved media until you use Save media draft. Sending a track for review remains a separate action.</ArtistInfo>
       </div>
       <p className="text-sm leading-5 text-muted-foreground">
-        Stage a replacement master to choose and generate its preview. Your saved media stays in place until you explicitly save the staged package.
+        Replace the master, choose a new clip from the saved master, or update the artwork. Changes stay private until you save the media draft.
       </p>
       {!lifecycle.state && !lifecycle.readError && <p role="status" className="text-sm text-muted-foreground">Checking staged media…</p>}
       {lifecycle.readError && <p role="alert" className="text-sm text-destructive">Staged media status is unavailable. Check again before making changes.</p>}
@@ -166,7 +215,17 @@ export function EditTrackStagedMedia({ submission, eligible, hasUnsavedDetails, 
         <p className="text-sm text-muted-foreground">Private upload availability could not be confirmed. Check status before uploading.</p>}
       {processing && lifecycle.capabilities?.processing === false &&
         <p role="status" className="text-sm text-muted-foreground">Processing is temporarily unavailable. Your staged file can stay in place while you wait.</p>}
-      {lifecycle.notice && <p role="status" className="text-sm text-muted-foreground">{lifecycle.notice}</p>}
+      {(lifecycle.notice || (publishedDraft && !publishedDraft.stale ? publishedDraftSaved : "")) &&
+        <p role="status" className="text-sm text-muted-foreground">{lifecycle.notice || publishedDraftSaved}</p>}
+      {publishedDraft?.stale &&
+        <p role="status" className="text-sm text-muted-foreground">The private media draft is out of date. Your published audio is unchanged.</p>}
+      {master && lifecycle.state?.published_replacement_review === "unavailable" && (
+        <p className="text-sm text-muted-foreground">A new replacement review is unavailable for this published track. You can save a private media draft or{" "}
+          <Link href="/account/support" onNavigate={onNavigate} className="inline-flex min-h-11 items-center font-medium text-foreground underline underline-offset-4">
+            contact THE SEC team
+          </Link>.
+        </p>
+      )}
       {(selectionError || lifecycle.error) && <p role="alert" className="text-sm text-destructive">{selectionError || lifecycle.error}</p>}
       {lifecycle.pending && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border p-3 text-sm">
@@ -187,67 +246,93 @@ export function EditTrackStagedMedia({ submission, eligible, hasUnsavedDetails, 
 
       {master ? (
         <>
-          <StagedFile candidate={master} label="Staged master · not saved" allowTransfer={canUpload}
-            allowDiscard={canAct && !master.jobs.some(job => job.state === "running")}
-            onResume={file => choose("source_master", file, master)} onDiscard={() => lifecycle.abandon(master)} />
-          {canPlay && source && waveform && initialSelection && desired ? (
-            <div className="space-y-3">
-              <RecordingPlayer key={source.id} submission={submission} source={source} waveformUrl={`/api/media/${submission}/${waveform.id}`}
-                selection={{ start_ms: selectedPreview?.start_ms ?? initialSelection.startMs, end_ms: selectedPreview?.end_ms ?? initialSelection.endMs }}
-                preview={readyPreview} onRegionChange={selectRegion} disabled={!canAct || !eligible}
-                previewLabels={{ region: "staged region", generated: "generated clip" }} manualSelection preauthorize={false} />
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3">
-                <div>
-                  <p className="text-sm font-semibold">Selected region · {time(desired.start)} to {time(desired.end)}</p>
-                  <p className="text-xs text-muted-foreground">Duration {time(desired.end - desired.start)} · {readyPreview ? "matching clip ready"
-                    : previewJob?.state === "failed" ? "clip generation failed" : selectedPreview ? "clip queued or processing" : "selection only · clip not generated"}</p>
-                </div>
-                {!selectedPreview && <Button type="button" variant="outline" size="lg" disabled={!canAct || !eligible || !compatibleRegion}
-                  onClick={() => lifecycle.update(revision => ({ action: "preview", asset: source.id, start: desired.start, end: desired.end,
-                    key: crypto.randomUUID(), revision }), "Preview queued for secure processing.")}>Generate preview</Button>}
-              </div>
-            </div>
-          ) : !master.stale && source?.state !== "reserved" && (
+          <StagedFile candidate={master} label={publishedDraft ? "Replacement master · private draft" : "Staged master · not saved"}
+            allowTransfer={canUpload} allowDiscard={canAct && !master.jobs.some(job => job.state === "running")}
+            onResume={file => choose("source_master", file, master)} onDiscard={() => lifecycle.abandon(master.asset.id)} />
+          {!canPlay && !master.stale && source?.state !== "reserved" && (
             <p className="text-sm text-muted-foreground">
-              {source?.state === "failed" || waveform?.state === "failed" ? "The staged waveform is unavailable. Retry processing if available or replace the file."
+              {source?.state === "failed" || master.waveform?.state === "failed" ? "The staged waveform is unavailable. Retry processing if available or replace the file."
                 : "The staged waveform appears after the private file passes validation and processing."}
             </p>
           )}
           <div className="flex flex-wrap gap-2">{retryJobs(master)}</div>
         </>
-      ) : (
-        <div className="space-y-2">
-          <StagedUpload kind="source_master" label="Stage replacement master" disabled={!canUpload} onFile={file => choose("source_master", file)} />
-          <p className="text-xs text-muted-foreground">WAV, AIFF / AIFF-C or FLAC · up to 150 MB</p>
+      ) : !clip && (
+        <div className="flex flex-wrap items-start gap-3">
+          <div className="space-y-2">
+            <StagedUpload kind="source_master" label="Stage replacement master" disabled={!canUpload}
+              onFile={file => choose("source_master", file)} />
+            <p className="text-xs text-muted-foreground">WAV, AIFF / AIFF-C or FLAC · up to 150 MB</p>
+          </div>
+          {savedClipSource && !editingSaved && (
+            <Button type="button" variant="outline" size="lg" disabled={!canAct || !eligible}
+              onClick={() => setEditingSavedClip(true)}>Choose new clip</Button>
+          )}
+        </div>
+      )}
+      {clip && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-3">
+          <p className="text-sm">{clip.stale ? "This staged clip is out of date. Discard it to use the current saved master."
+            : "Staged clip · saved master stays in place"}</p>
+          <div className="flex flex-wrap gap-2">
+            {!clip.stale && clipJob?.state === "failed" && clipJob.retryable && (
+              <Button type="button" variant="outline" size="lg" disabled={!canAct || !eligible}
+                onClick={() => lifecycle.update(revision => ({ action: "retry", source: "saved", asset: clip.asset.id,
+                  job: clipJob.id, revision, key: crypto.randomUUID() }), "Processing retry queued.")}>Retry clip processing</Button>
+            )}
+            <Button type="button" variant="ghost" size="lg" disabled={!canAct}
+              onClick={() => lifecycle.abandon(clip.asset.id, "saved")}>Discard staged clip</Button>
+          </div>
+        </div>
+      )}
+      {canPlay && source && waveformId && initialSelection && desired && (
+        <div className="space-y-3">
+          {editingSaved && <h4 ref={clipHeading} tabIndex={-1} className="scroll-mt-5 text-sm font-semibold">New clip from your saved master</h4>}
+          <RecordingPlayer key={source.id} submission={submission} source={source} waveformUrl={`/api/media/${submission}/${waveformId}`}
+            selection={{ start_ms: selectedPreview?.start_ms ?? initialSelection.startMs, end_ms: selectedPreview?.end_ms ?? initialSelection.endMs }}
+            preview={readyPreview} onRegionChange={selectRegion} disabled={!canAct || !eligible || (editingSaved && !!clip?.stale)}
+            previewLabels={{ region: "staged region", generated: "generated clip" }} manualSelection preauthorize={false} />
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3">
+            <div>
+              <p className="text-sm font-semibold">Selected region · {time(desired.start)} to {time(desired.end)}</p>
+              <p className="text-xs text-muted-foreground">Duration {time(desired.end - desired.start)} · {readyPreview ? "matching clip ready"
+                : previewJob?.state === "failed" || selectedPreview && ["failed", "expired"].includes(selectedPreview.state) ? "clip generation failed"
+                : selectedPreview ? "clip queued or processing" : "selection only · clip not generated"}</p>
+            </div>
+            {!selectedPreview && <Button type="button" variant="outline" size="lg" disabled={!canAct || !eligible || !compatibleRegion || (editingSaved && !!clip?.stale)}
+              onClick={() => lifecycle.update(revision => ({ action: "preview", source: editingSaved ? "saved" : "replacement",
+                asset: source.id, start: desired.start, end: desired.end, key: crypto.randomUUID(), revision }),
+              "Preview queued for secure processing.")}>Generate preview</Button>}
+          </div>
         </div>
       )}
       {artwork ? (
         <>
-          <StagedFile candidate={artwork} label="Staged cover artwork · not saved" allowTransfer={canUpload}
+          <StagedFile candidate={artwork} label={publishedDraft?.artwork === artworkId ? "Cover artwork · private draft" : "Staged cover artwork · not saved"}
+            artworkFile={lifecycle.artworkFile?.asset === artworkId ? lifecycle.artworkFile.file : undefined} allowTransfer={canUpload}
             allowDiscard={canAct && !artwork.jobs.some(job => job.state === "running")}
-            onResume={file => choose("artwork", file, artwork)} onDiscard={() => lifecycle.abandon(artwork)} />
+            onResume={file => choose("artwork", file, artwork)} onDiscard={() => lifecycle.abandon(artwork.asset.id)} />
           <div className="flex flex-wrap gap-2">{retryJobs(artwork)}</div>
         </>
-      ) : master && !master.stale && (
+      ) : !master?.stale && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <FileImage aria-hidden="true" className="size-4" />
-          <StagedUpload kind="artwork" label="Stage artwork with this master" disabled={!canUpload} onFile={file => choose("artwork", file)} />
+          <StagedUpload kind="artwork" label={master ? "Stage artwork with this master" : "Stage replacement artwork"} disabled={!canUpload} onFile={file => choose("artwork", file)} />
           <span>Optional · JPEG, PNG or WebP · up to 10 MB</span>
         </div>
       )}
       <div className="flex flex-wrap items-start justify-between gap-3 border-t border-border pt-3">
         <div className="basis-64 text-xs leading-5 text-muted-foreground">
-          {master && <p>This saves the exact ready media package as a draft. Review and publication remain separate.</p>}
-          {master && hasUnsavedDetails && <p>Your unsaved track details stay here. Use the track’s Save draft button after saving or discarding the staged media.</p>}
+          {activeCandidates && <p>Save media draft keeps the ready files in your workspace.</p>}
+          {activeCandidates && hasUnsavedDetails && <p>These actions apply only to media. Track details stay in this editor and use the separate Save draft button.</p>}
         </div>
         <div className="flex flex-wrap gap-2">
           <Button type="button" variant="ghost" disabled={lifecycle.busy} onClick={lifecycle.checkStatus}>Check staged status</Button>
-          {master && <Button type="button" size="lg" disabled={!canSave} onClick={() => {
-            if (!canSave || !source || !waveform || !readyPreview) return;
-            lifecycle.update(revision => ({ action: "commit", master: source.id, waveform: waveform.id, preview: readyPreview.id,
-              artwork: artwork?.asset.id ?? null, mode: "draft", revision, key: crypto.randomUUID() }),
-            "Media draft saved. Track details use the separate Save draft button.");
-          }}>Save media draft</Button>}
+          {activeCandidates && <Button type="button" size="lg" disabled={!canSave}
+            onClick={() => savePackage("draft")}>Save media draft</Button>}
+          {supportsReplacementReview && <Button type="button" variant="outline" size="lg" disabled={!canSave}
+            className="h-auto min-h-11 max-w-full whitespace-normal px-3 py-2 text-center leading-tight"
+            onClick={() => savePackage("review")}>Submit replacement for audio review</Button>}
         </div>
       </div>
     </section>

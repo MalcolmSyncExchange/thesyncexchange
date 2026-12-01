@@ -44,8 +44,8 @@ let phase='database connection';
 try {
  await sql.connect();
  await sql.query("select set_config('request.jwt.claim.role','service_role',false)");
+ await sql.query("insert into storage.buckets(id,name,public) values ('submission-source','submission-source',false),('submission-derived','submission-derived',false),('submission-artwork','submission-artwork',false),('rights-evidence','rights-evidence',false),('purchase-assets','purchase-assets',false),('track-audio','track-audio',false) on conflict do nothing");
  await seedDatabase(db);
- await sql.query("insert into storage.buckets(id,name,public) values ('submission-source','submission-source',false),('submission-derived','submission-derived',false),('submission-artwork','submission-artwork',false),('rights-evidence','rights-evidence',false),('purchase-assets','purchase-assets',false) on conflict do nothing");
  await sql.query('update submission_media.capabilities set reservations_enabled=true,worker_enabled=true,activation_enabled=true,foundation_reads_enabled=true');
  const sessions={};
  for(const id of [ids.a,ids.b,ids.buyer]){

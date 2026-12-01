@@ -162,6 +162,13 @@ try {
  const r=await rev(submission);
  await asActor(db,ids.admin,()=>sql.query('select public.media_decide_master_review($1,true,$2,$3,$4)',[review.review_id,hash,r,randomUUID()]));
  registerNativeFixtureSource(db,{submission,master:old.master,preview:old.preview,review:review.review_id});
+ // Align only synthetic catalog metadata with the actual worker measurement.
+ const baseline=(await sql.query(`select ceil(m.duration_us/1000000.0)::int seconds,
+  s.current_master_id,s.working_master_id,s.current_preview_id
+  from submission_media.submissions s join submission_media.assets m on m.id=s.current_master_id
+  where s.id=$1`,[submission])).rows[0];
+ assert.deepEqual(baseline,{seconds:32,current_master_id:old.master,working_master_id:old.master,current_preview_id:old.preview});
+ await sql.query('update public.tracks set duration_seconds=$1 where id=$2',[baseline.seconds,ids.live]);
  await published(db);
  const buyerArgs={p_actor:ids.buyer,p_session:sessions[ids.buyer],p_track:ids.live};
  const locators=async()=>[

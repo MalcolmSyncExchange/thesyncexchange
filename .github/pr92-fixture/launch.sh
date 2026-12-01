@@ -5,7 +5,7 @@ root=$PWD
 name="tse-pr92-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
 scratch=$(mktemp -d)
 cleanup() {
-  docker rm -fv "$name-broker" "$name-storage" "$name-rest" "$name-db" >/dev/null 2>&1 || :
+  docker rm -fv "$name-broker" "$name-storage" "$name-rest" "$name-auth" "$name-db" >/dev/null 2>&1 || :
   docker network rm "$name" >/dev/null 2>&1 || :
   rm -rf "$scratch"
 }
@@ -20,7 +20,8 @@ test "$(docker network inspect -f '{{.Internal}}' "$name")" = true
 db_image=public.ecr.aws/supabase/postgres@sha256:6942962433a569e87f228b4d4ab7e11db5deca64e43babb3a038443ad6c4f1bb
 storage_image=public.ecr.aws/supabase/storage-api@sha256:105a2584129c9600aebed6f5ac49ca4371c92b996ecd1af7179750333e9e2120
 rest_image=public.ecr.aws/supabase/postgrest@sha256:85258123312dc496ad4c2ed832154a65e9746f84df0d6d09b44229ff9230c08e
-for image in "$db_image" "$storage_image" "$rest_image"; do
+auth_image=public.ecr.aws/supabase/gotrue@sha256:c0c25187a6b835e65a6f6e6c6b39d090e832d40e6de5186f2c038e0411944232
+for image in "$db_image" "$storage_image" "$rest_image" "$auth_image"; do
   echo "Prepare pinned image $image"
   if docker image inspect "$image" >/dev/null 2>&1; then continue; fi
   pulled=false
@@ -37,7 +38,7 @@ for i in $(seq 1 60); do
  if docker exec "$name-db" pg_isready -h 127.0.0.1 -U supabase_admin >/dev/null 2>&1; then break; fi
  sleep 1
 done
-for role in supabase_storage_admin authenticator; do printf "alter role %s password '%s';\n" "$role" "$password"; done | admin
+for role in supabase_storage_admin authenticator supabase_auth_admin; do printf "alter role %s password '%s';\n" "$role" "$password"; done | admin
 admin <<'SQL'
 alter system set supautils.policy_grants = '{"postgres":["storage.objects"]}';
 alter system set supautils.drop_trigger_grants = '{"postgres":["storage.objects"]}';
@@ -50,6 +51,16 @@ docker run -d --pull never --network "$name" --name "$name-storage" --network-al
 for i in $(seq 1 60); do
  if docker exec "$name-storage" node -e 'fetch("http://127.0.0.1:5000/status").then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))' >/dev/null 2>&1; then break; fi
  if [ "$i" = 60 ]; then echo 'Private Storage startup failed' >&2; exit 1; fi
+ sleep 1
+done
+docker run -d --pull never --network "$name" --name "$name-auth" --network-alias auth \
+ -e GOTRUE_API_HOST=0.0.0.0 -e GOTRUE_API_PORT=9999 -e API_EXTERNAL_URL=http://auth:9999 \
+ -e GOTRUE_SITE_URL=http://auth:9999 -e GOTRUE_DB_DRIVER=postgres \
+ -e GOTRUE_DB_DATABASE_URL="postgres://supabase_auth_admin:$password@db:5432/postgres" \
+ -e GOTRUE_JWT_SECRET="$jwt" -e GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated "$auth_image" >/dev/null
+for i in $(seq 1 60); do
+ if docker exec "$name-storage" node -e 'fetch("http://auth:9999/health").then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))' >/dev/null 2>&1; then break; fi
+ if [ "$i" = 60 ]; then echo 'Private Auth startup failed' >&2; exit 1; fi
  sleep 1
 done
 export LC_ALL=C
@@ -79,7 +90,7 @@ PY
 done
 docker run -d --pull never --network "$name" --name "$name-rest" --network-alias rest \
  -e PGRST_DB_URI="postgres://authenticator:$password@db:5432/postgres" -e PGRST_DB_SCHEMAS=public,storage -e PGRST_DB_ANON_ROLE=anon -e PGRST_JWT_SECRET="$jwt" "$rest_image" >/dev/null
-for service in db storage rest; do test "$(docker inspect -f '{{len .HostConfig.PortBindings}}' "$name-$service")" = 0; done
+for service in db storage rest auth; do test "$(docker inspect -f '{{len .HostConfig.PortBindings}}' "$name-$service")" = 0; done
 echo 'Private database, Storage and REST replay completed with no published ports'
 export BROKER_PASSWORD=$(openssl rand -hex 24)
 echo "::add-mask::$BROKER_PASSWORD"

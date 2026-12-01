@@ -23,7 +23,8 @@ const deleteRouteSource = readFileSync(new URL("../app/api/storage/delete/route.
 const agreementRouteSource = readFileSync(new URL("../services/agreements/access.ts", import.meta.url), "utf8");
 const signupRoleFunction = authActionsSource.match(/function parseSignupRole[\s\S]*?\n}/)?.[0] || "";
 const signupActionFunction = authActionsSource.match(/export async function signupAction[\s\S]*?\nexport async function selectOnboardingRoleAction/)?.[0] || "";
-const ensureAppUserFunction = authActionsSource.match(/async function ensureAppUser[\s\S]*?\nasync function hasCompletedOnboarding/)?.[0] || "";
+const loginActionFunction = authActionsSource.match(/export async function loginAction[\s\S]*?\nexport async function signupAction/)?.[0] || "";
+const ensureAppUserFunction = authActionsSource.match(/async function ensureAppUser[\s\S]*?\nasync function requireAuthenticatedUser/)?.[0] || "";
 
 const hardenedAuthorizationSources = [
   sessionSource,
@@ -68,8 +69,9 @@ test("signup and onboarding role assignment require trusted server role writes",
   assert.match(authActionsSource, /function getTrustedRoleMutationClient\(\)/);
   assert.match(authActionsSource, /Trusted profile role assignment is unavailable/);
   assert.match(authActionsSource, /const client = getTrustedRoleMutationClient\(\);/);
-  assert.match(authActionsSource, /role = await resolvePersistedRole\(authUser\.id\);/);
-  assert.doesNotMatch(authActionsSource, /resolvePersistedRole\(authUser\.id,\s*parseRole\(authUser\.user_metadata\?\.role\)\)/);
+  assert.match(loginActionFunction, /selectUserProfileCompat\(client, authUser\.id\)/);
+  assert.match(loginActionFunction, /const role = parseRole\(profile\.data\?\.role\)/);
+  assert.doesNotMatch(loginActionFunction, /(?:user_metadata|app_metadata)\??\.role/);
 });
 
 test("session role resolution is database backed and ignores mutable user metadata roles", () => {

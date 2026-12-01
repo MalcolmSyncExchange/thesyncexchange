@@ -31,8 +31,51 @@ for(const error of [{code:'invalid_credentials',message:'PRIVATE missing account
  const h=authHarness({loginError:error});const url=await locationOf(()=>h.actions.loginAction(form({email:'USER@fixture.invalid',password:'wrong'})));assert.equal(url.searchParams.get('error'),LOGIN_FAILED_MESSAGE);assert.doesNotMatch(url.href,/PRIVATE/);
 });
 for(const role of ['buyer','artist','admin'])test(`${role} login uses canonical role and preserves profile state`,async()=>{
- const h=authHarness({role,metadataRole:role==='buyer'?'admin':'buyer'});const before=structuredClone(h.state.rows.get(userId));const url=await locationOf(()=>h.actions.loginAction(form({email:'USER@fixture.invalid',password:'existing-short'})));assert.equal(url.pathname,'/dashboard/'+role);assert.deepEqual(h.state.rows.get(userId),before);assert.equal(h.state.writes.length,0);
+ const h=authHarness({role,metadataRole:role==='buyer'?'admin':'buyer'});const before=structuredClone(h.state.rows.get(userId));const url=await locationOf(()=>h.actions.loginAction(form({email:'USER@fixture.invalid',password:'existing-short'})));assert.equal(url.pathname,role==='artist'?'/artist/dashboard':'/dashboard/'+role);assert.deepEqual(h.state.rows.get(userId),before);assert.equal(h.state.writes.length,0);assert.deepEqual(h.state.profileReads,['user_profiles']);
 });
+test("signed-in security continuation opens account settings and recovery stays deliberate", async () => {
+  for (const role of ["artist", "buyer", "admin"]) {
+    const h = authHarness({ role });
+    const login = redirectTo => locationOf(() => h.actions.loginAction(form({
+      email: "user@fixture.invalid", password: "existing-short", redirectTo
+    })));
+    assert.equal((await login("/account/security")).pathname, "/account/security");
+    for (const denied of ["/forgot-password", "/reset-password", "/account/security?next=/reset-password", "//evil.invalid/account/security"]) {
+      assert.equal((await login(denied)).pathname, role === "artist" ? "/artist/dashboard" : "/dashboard/" + role);
+    }
+  }
+});
+
+test("login recovers missing profiles, preserves incomplete Artist onboarding and reads a Buyer profile only for the legacy fallback", async () => {
+  const login = h => locationOf(() => h.actions.loginAction(form({
+    email: "user@fixture.invalid", password: "existing-short", redirectTo: "/account/security"
+  })));
+  const missing = authHarness({ profile: null, metadataRole: "admin" });
+  assert.equal((await login(missing)).pathname, "/onboarding");
+  assert.equal(missing.state.rows.get(userId).role, null);
+
+  const artist = authHarness({ profile: { id: userId, role: "artist", onboarding_step: "licensing" } });
+  assert.equal((await login(artist)).pathname, "/onboarding/artist");
+  assert.equal((await artist.session.getSessionUser()).onboardingComplete, false);
+  assert.deepEqual(artist.state.profileReads, ["user_profiles", "user_profiles"]);
+
+  for (const hasProfile of [true, false]) {
+    const buyer = authHarness({ profile: { id: userId, role: "buyer" }, hasProfile });
+    assert.equal((await login(buyer)).pathname, hasProfile ? "/account/security" : "/onboarding/buyer");
+    assert.deepEqual(buyer.state.profileReads, ["user_profiles", "buyer_profiles"]);
+  }
+});
+
+test("Artist render scope checks verified identity and canonical role before exposing its authenticated client", async () => {
+  const valid = authHarness({ role: "artist", metadataRole: "admin" });
+  assert.equal((await valid.session.requireArtistRenderScope(userId)).supabase, valid.client);
+  await assert.rejects(valid.session.requireArtistRenderScope("some-other-account"), /Unauthorized account scope/);
+  for (const options of [{ user: null }, { role: "buyer", metadataRole: "artist" }, { role: "artist", profileReadError: true }]) {
+    const denied = authHarness(options);
+    await assert.rejects(denied.session.requireArtistRenderScope(userId));
+  }
+});
+
 test('assigned buyer role cannot be switched through onboarding action',async()=>{
  const h=authHarness();const url=await locationOf(()=>h.actions.selectOnboardingRoleAction(form({role:'artist'})));assert.equal(url.pathname,'/dashboard/buyer');assert.equal(h.state.rows.get(userId).role,'buyer');assert.equal(h.state.writes.length,0);
 });

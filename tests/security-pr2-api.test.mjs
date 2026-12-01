@@ -25,6 +25,7 @@ function context({role='artist',id=ids.a,authError=null,roleError=null,records={
   '@/services/generated-licenses/server':{listGeneratedLicensesByOrderIds:async()=>new Map([[ids.order,{status:licenseStatus,pdf_storage_path:'private.pdf',agreement_number:'TSE-TEST'}]])}
  };
  mocks['@/services/auth/authorization']=load('services/auth/authorization.ts',mocks);
+ mocks['@/services/auth/session']={requireArtistRenderScope:id=>mocks['@/services/auth/authorization'].requireAccountScope('artist',id)};
  return {mocks,events,client};
 }
 for(const opts of [{id:null},{id:ids.b},{role:'buyer'},{role:'admin'},{authError:{}},{roleError:{}}]) test(`artist profile and finance reject invalid account scope ${JSON.stringify(opts)}`,async()=>{

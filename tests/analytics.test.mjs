@@ -378,7 +378,7 @@ function authActionsHarness({role='buyer',profileFailure=false,identities=[{id}]
  const code=[between('export async function signupAction','export async function selectOnboardingRoleAction'),
   between('export async function finishArtistOnboardingAction','export async function saveBuyerOnboardingStepAction'),
   between('export async function finishBuyerOnboardingAction','async function ensureAppUser'),
-  between('async function ensureAppUser','async function hasCompletedOnboarding'),
+  between('async function ensureAppUser','async function requireAuthenticatedUser'),
   between('async function finalizeArtistOnboarding','async function uploadArtistAvatarIfPresent')].join('\n');
  const actionModule={exports:{}};runInNewContext(ts.transpileModule(code,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{...deps,exports:actionModule.exports,module:actionModule,FormData,URLSearchParams});
  const form=new FormData();for(const [k,v] of Object.entries({email:user.email,password:'private password',fullName:user.fullName,role}))form.set(k,v);

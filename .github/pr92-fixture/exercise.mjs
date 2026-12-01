@@ -15,7 +15,22 @@ import {STAGING} from '/src/services/media-broker/common.mjs';
 const sql=new pg.Client({host:'db',user:'supabase_admin',password:process.env.DB_PASSWORD,database:'postgres'});
 const pool=new pg.Pool({host:'db',user:'fixture_broker',password:process.env.BROKER_PASSWORD,database:'postgres',options:'-c role=submission_media_broker'});
 process.umask(0o007);
-const db={query:(q,p)=>sql.query(q,p),exec:q=>sql.query(q)};
+const db={
+ query:(q,p)=>sql.query(q,p),
+ async exec(q){
+  // Translate the repository fixture's individual JWT settings for real Supabase Auth.
+  const result=await sql.query(q);
+  if(q.includes("set_config('request.jwt.claim.aal'")){
+   await sql.query(`select set_config('request.jwt.claims',jsonb_strip_nulls(jsonb_build_object(
+    'role',nullif(current_setting('request.jwt.claim.role',true),''),
+    'sub',nullif(current_setting('request.jwt.claim.sub',true),''),
+    'session_id',nullif(current_setting('request.jwt.claim.session_id',true),''),
+    'aal',nullif(current_setting('request.jwt.claim.aal',true),'')
+   ))::text,false)`);
+  }
+  return result;
+ }
+};
 const digest=b=>createHash('sha256').update(b).digest('hex');
 function jwt(role,sub,session_id){
  const b64=value=>Buffer.from(JSON.stringify(value)).toString('base64url');

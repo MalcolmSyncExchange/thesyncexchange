@@ -115,7 +115,7 @@ export function ArtistProfileEditor({
     <div className={styles.page}>
       <header className={styles.pageHeader}>
         <div>
-          <div className="flex items-center gap-1"><h1>Artist Profile</h1>
+          <div className="flex items-center gap-1"><h1 data-artist-page-title="prominent">Artist Profile</h1>
             <ArtistInfo label="About profile visibility">The public sections are shown in Buyer Preview. Account details, declarations and licensing preferences are private.</ArtistInfo></div>
           <p>Manage how buyers see you and update your private account details.</p>
         </div>

@@ -1,7 +1,10 @@
+import { ArrowUpRight, Music2 } from "lucide-react";
 import Link from "next/link";
 
+import { ArtistActivityOverview } from "@/components/artist/artist-activity-overview";
+import styles from "@/components/artist/artist-activity.module.css";
 import { ArtistPageHeading } from "@/components/artist/artist-page-heading";
-import { buttonVariants } from "@/components/ui/button";
+import financeStyles from "@/components/finance/artist-finances.module.css";
 import { formatEnumLabel } from "@/lib/utils";
 import { getArtistWorkspaceData } from "@/services/artist/queries";
 import { requireSession } from "@/services/auth/session";
@@ -9,55 +12,68 @@ import { requireSession } from "@/services/auth/session";
 export default async function RightsHoldersPage() {
   const user = await requireSession("artist");
   const workspace = await getArtistWorkspaceData(user.id, { requireSuccessfulTrackRead: true }).catch(() => null);
+  const tracks = workspace?.tracks ?? [];
+  const withDeclarations = tracks.filter(track => track.rights_holders.length > 0).length;
+  const metrics = workspace ? [
+    { label: "Tracks listed", value: tracks.length },
+    ...(tracks.length ? [
+      { label: "With declarations", value: withDeclarations },
+      { label: "Without declarations", value: tracks.length - withDeclarations },
+    ] : []),
+  ] : undefined;
 
   return (
-    <div className="space-y-6">
-      <ArtistPageHeading title="Rights Holders"
-        description="Review recorded ownership declarations and open the rights workspace for each track."
+    <div className={financeStyles.page}>
+      <ArtistPageHeading className={financeStyles.pageHeader} title="Rights Holders"
+        description="See declared ownership by track and open rights review for the recording and its composition."
         info="Master rights cover the recording. Publishing rights cover the underlying composition. A declared split does not establish verification or licensing clearance." />
-      <section className="grid gap-3 sm:grid-cols-2" aria-label="Rights categories">
-        <div className="rounded-xl border border-border bg-card p-4">
-          <h2 className="font-semibold">Master Recording</h2>
-          <p className="mt-1 text-sm text-muted-foreground">Ownership of the recorded performance and master audio.</p>
-        </div>
-        <div className="rounded-xl border border-border bg-card p-4">
-          <h2 className="font-semibold">Composition and Publishing</h2>
-          <p className="mt-1 text-sm text-muted-foreground">Ownership of the composition, including music and lyrics.</p>
-        </div>
-      </section>
-      {!workspace ? (
-        <section role="status" className="space-y-2 rounded-xl border border-border bg-card p-4">
-          <h2 className="font-semibold">Rights holders temporarily unavailable</h2>
-          <a href="/artist/rights-holders" className="inline-flex min-h-11 items-center underline">Check again</a>
-        </section>
-      ) : !workspace.tracks.length ? (
-        <section className="space-y-3 rounded-xl border border-dashed border-border bg-card p-5">
-          <h2 className="text-lg font-semibold">Prepare your ownership information</h2>
-          <p className="max-w-prose text-sm leading-6 text-muted-foreground">Gather each holder’s name and declared percentage for the recording and composition separately. Track-level declarations will appear here as your catalog develops.</p>
-          <Link className={buttonVariants({ variant: "outline", className: "min-h-11" })} href="/artist/rights">Open Rights Review</Link>
-        </section>
-      ) : (
-        <section className="space-y-3" aria-labelledby="rights-by-track">
-          <h2 id="rights-by-track" className="text-lg font-semibold">Declarations by Track</h2>
-          <ul className="space-y-3">
-            {workspace.tracks.map(track => (
-              <li key={track.id} className="min-w-0 rounded-xl border border-border bg-card p-4 sm:p-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <h3 className="min-w-0 break-words font-semibold">{track.title}</h3>
-                  <Link className={buttonVariants({ variant: "outline", className: "min-h-11" })}
-                    aria-label={`Review rights for ${track.title}`} href={`/artist/rights?track=${encodeURIComponent(track.id)}`}>Review rights</Link>
+      <ArtistActivityOverview title="Ownership Overview" metrics={metrics}>
+        {!workspace ? (
+          <>
+            <h3>Rights holders temporarily unavailable</h3>
+            <p role="status">We couldn’t load your track declarations.</p>
+            <a href="/artist/rights-holders" className={styles.heroAction}>Check again</a>
+          </>
+        ) : !tracks.length ? (
+          <>
+            <h3>Prepare your ownership information</h3>
+            <p>Gather each holder’s name and percentage separately for the master recording and composition.</p>
+            <Link className={styles.heroAction} href="/artist/rights">Open Rights Review <ArrowUpRight size={15} aria-hidden="true" /></Link>
+          </>
+        ) : null}
+      </ArtistActivityOverview>
+      {tracks.length > 0 && (
+        <section className={financeStyles.activity} aria-labelledby="rights-by-track">
+          <header className={financeStyles.activityHeading}>
+            <div className={financeStyles.sectionHeading}>
+              <h2 id="rights-by-track">Declarations by Track</h2>
+              <p>Open a track to check master and publishing splits and supporting evidence.</p>
+            </div>
+          </header>
+          <ul className={styles.recordList} role="list">
+            {tracks.map(track => (
+              <li key={track.id}>
+                <div className={styles.trackHeader}>
+                  <div className={`${styles.identity} items-center`}>
+                    <span className={financeStyles.trackIcon}><Music2 aria-hidden="true" /></span>
+                    <h3>{track.title}</h3>
+                  </div>
+                  <Link className={financeStyles.outlineButton}
+                    aria-label={`Review rights for ${track.title}`} href={`/artist/rights?track=${encodeURIComponent(track.id)}`}>
+                    Review Rights <ArrowUpRight aria-hidden="true" />
+                  </Link>
                 </div>
                 {track.rights_holders.length ? (
-                  <ul className="mt-3 divide-y divide-border border-t border-border">
+                  <ul className={styles.holders}>
                     {track.rights_holders.map(holder => (
-                      <li key={holder.id} className="grid gap-2 py-3 text-sm sm:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)]">
-                        <p className="break-words font-medium">{holder.name}</p>
-                        <p className="break-words text-muted-foreground">{formatEnumLabel(holder.role_type)}</p>
-                        <p><span className="font-semibold tabular-nums">{holder.ownership_percent}%</span> <span className="text-muted-foreground">declared</span></p>
+                      <li key={holder.id} className={styles.holder}>
+                        <h4>{holder.name}</h4>
+                        <p>{formatEnumLabel(holder.role_type)}</p>
+                        <p><strong>{holder.ownership_percent}%</strong> declared</p>
                       </li>
                     ))}
                   </ul>
-                ) : <p className="mt-2 text-sm text-muted-foreground">No recorded holder declarations for this track.</p>}
+                ) : <p className={`${styles.holders} ${styles.secondary} ${styles.emptyTrack}`}>No recorded holder declarations for this track.</p>}
               </li>
             ))}
           </ul>

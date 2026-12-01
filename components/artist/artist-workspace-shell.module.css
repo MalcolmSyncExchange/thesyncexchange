@@ -69,3 +69,12 @@
   font-weight: 730;
 }
 .mobileMenu[data-workspace="artist"] :is(a, button):focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; }
+
+.shell[data-workspace="artist"] .main [data-artist-page-title] {
+  font-size: clamp(1.6875rem, 2.6vw, 2rem);
+  line-height: 1.12;
+}
+
+.shell[data-workspace="artist"] .main [data-artist-page-title="prominent"] {
+  font-size: clamp(1.875rem, 3.4vw, 2.75rem);
+}

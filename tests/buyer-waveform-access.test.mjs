@@ -50,9 +50,9 @@ test('database locator requires live Buyer session, approved current preview, pr
   }finally{await db.close();}
 });
 
-test('candidate reservation and abandonment preserve the exact published Buyer waveform locator',async()=>{
+test('candidate abandonment and saved clip draft preserve the exact published Buyer waveform locator',async()=>{
   const db=await fixture();try{
-    const {artist,revision}=await import('./helpers/music-uploads-fixture.mjs');
+    const {artist,completeNext,revision}=await import('./helpers/music-uploads-fixture.mjs');
     configureSyntheticPreview(db,{waveformBytes:48512});await published(db);
     const session=randomUUID();await db.query('insert into auth.sessions(id,user_id) values($1,$2)',[session,ids.buyer]);
     const args=[ids.buyer,session,ids.live];
@@ -66,6 +66,15 @@ test('candidate reservation and abandonment preserve the exact published Buyer w
     const candidate=await artist(db,'media_edit_candidate_reserve',[submission,'source_master','Replacement.wav',100,await revision(db,submission),randomUUID()]);
     assert.deepEqual(await service(db,'marketplace_waveform_locator',args),before);
     await artist(db,'media_edit_candidate_abandon',[submission,candidate.asset_id,await revision(db,submission)]);
+    assert.deepEqual(await service(db,'marketplace_waveform_locator',args),before);
+    await db.exec('update submission_media.capabilities set worker_enabled=true');
+    const master=(await db.query(`select a.id,encode(a.sha256,'hex') sha256
+      from submission_media.submissions s join submission_media.assets a on a.id=s.working_master_id where s.id=$1`,[submission])).rows[0];
+    const clip=await artist(db,'media_edit_saved_preview',[submission,master.id,10000,40000,await revision(db,submission),randomUUID()]);
+    await completeNext(db,{sourceMedia:{sha256:master.sha256}});
+    assert.deepEqual(await service(db,'marketplace_waveform_locator',args),before);
+    const waveform=(await db.query("select id from submission_media.assets where source_asset_id=$1 and kind='waveform'",[master.id])).rows[0].id;
+    await artist(db,'media_edit_saved_commit',[submission,master.id,waveform,clip.asset_id,null,'draft',await revision(db,submission),randomUUID()]);
     assert.deepEqual(await service(db,'marketplace_waveform_locator',args),before);
   }finally{await db.close();}
 });

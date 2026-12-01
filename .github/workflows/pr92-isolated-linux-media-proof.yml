@@ -2,7 +2,7 @@ name: PR92 isolated Linux media fixture
 on:
   push:
     branches: [codex/pr92-isolated-linux-media-proof]
-    paths: [.github/workflows/pr92-isolated-linux-media-proof.yml]
+    paths: [.github/workflows/pr92-isolated-linux-media-proof.yml, ".github/pr92-fixture/**"]
 permissions:
   contents: read
 jobs:

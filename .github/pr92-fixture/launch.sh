@@ -20,8 +20,16 @@ test "$(docker network inspect -f '{{.Internal}}' "$name")" = true
 db_image=public.ecr.aws/supabase/postgres@sha256:6942962433a569e87f228b4d4ab7e11db5deca64e43babb3a038443ad6c4f1bb
 storage_image=public.ecr.aws/supabase/storage-api@sha256:105a2584129c9600aebed6f5ac49ca4371c92b996ecd1af7179750333e9e2120
 rest_image=public.ecr.aws/supabase/postgrest@sha256:85258123312dc496ad4c2ed832154a65e9746f84df0d6d09b44229ff9230c08e
-node_image=node@sha256:b506e7321f176aae77317f99d67a24b272c1f09f1d10f1761f2773447d8da26c
-for image in "$db_image" "$storage_image" "$rest_image" "$node_image"; do docker pull "$image" >/dev/null; done
+for image in "$db_image" "$storage_image" "$rest_image"; do
+  echo "Prepare pinned image $image"
+  if docker image inspect "$image" >/dev/null 2>&1; then continue; fi
+  pulled=false
+  for delay in 0 8 16; do
+    sleep "$delay"
+    if docker pull "$image" >/dev/null; then pulled=true; break; fi
+  done
+  if ! "$pulled"; then echo "Pinned image unavailable: $image" >&2; exit 1; fi
+done
 docker run -d --pull never --network "$name" --name "$name-db" --network-alias db -e POSTGRES_PASSWORD="$password" -e POSTGRES_USER=supabase_admin "$db_image" >/dev/null
 admin(){ docker exec -i "$name-db" psql -U supabase_admin -d postgres -Xq -v ON_ERROR_STOP=1; }
 sql(){ docker exec -i "$name-db" psql -U postgres -d postgres -Xq -v ON_ERROR_STOP=1; }

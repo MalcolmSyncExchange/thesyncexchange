@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
+import {readFile,writeFile,rename} from 'node:fs/promises';
+import {setTimeout as delay} from 'node:timers/promises';
+import http from 'node:http';
 import {createHash,createHmac,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import pg from '/src/node_modules/pg/lib/index.js';
 import {ids,seedDatabase} from '/src/tests/helpers/artist-baseline-db.mjs';
@@ -9,12 +11,10 @@ import {brokerServer} from '/src/services/media-broker/server.mjs';
 import {DispatchAuthority} from '/src/services/media-broker/dispatcher.mjs';
 import {StagingStorage} from '/src/services/media-broker/storage.mjs';
 import {STAGING} from '/src/services/media-broker/common.mjs';
-import {RemoteBroker} from '/src/workers/media/remote-broker.mjs';
-import {runOne} from '/app/workers/media/worker.mjs';
-import {MediaTools} from '/app/workers/media/process.mjs';
 
 const sql=new pg.Client({host:'db',user:'supabase_admin',password:process.env.DB_PASSWORD,database:'postgres'});
 const pool=new pg.Pool({host:'db',user:'fixture_broker',password:process.env.BROKER_PASSWORD,database:'postgres',options:'-c role=submission_media_broker'});
+process.umask(0o077);
 const db={query:(q,p)=>sql.query(q,p),exec:q=>sql.query(q)};
 const digest=b=>createHash('sha256').update(b).digest('hex');
 function jwt(role,sub,session_id){
@@ -41,13 +41,8 @@ const server=brokerServer({config,pool,dispatcher:new DispatchAuthority(pool),
  storageFactory:(authority,lease)=>new StagingStorage(service,()=>authority.inspectOutput(lease),storageFetch),
  log:x=>{if(x.code)console.log('Broker status',x.code);}
 });
-let phase='pre-claim parser verification';
+let phase='database connection';
 try {
- const abi=spawnSync('/usr/bin/python3',['-I','-S','-c','import ctypes; c=ctypes.CDLL(None,use_errno=True); print(c.syscall(444,0,0,1),ctypes.get_errno())'],{env:{},encoding:'utf8'});
- console.log('Worker Landlock ABI and errno',abi.stdout?.trim(), 'uid',process.getuid());
- await new MediaTools('/opt/media/bin').verify();
- console.log('Confined tools verified before fixture mutations');
- phase='database connection';
  await sql.connect();
  await sql.query("select set_config('request.jwt.claim.role','service_role',false)");
  await sql.query("insert into storage.buckets(id,name,public) values ('submission-source','submission-source',false),('submission-derived','submission-derived',false),('submission-artwork','submission-artwork',false),('rights-evidence','rights-evidence',false),('purchase-assets','purchase-assets',false),('track-audio','track-audio',false) on conflict do nothing");
@@ -84,12 +79,15 @@ try {
   for(let i=0;i<frames;i++)w.writeInt16LE(Math.round(2400*Math.sin(i*Math.PI*2*freq/48000)),44+2*i);
   return w;
  };
- await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
- const base='http://127.0.0.1:'+server.address().port;
- const rpc=async(path,data)=>{
-  const r=await fetch(base+path,{method:'POST',headers:{authorization:'Bearer '+dispatcherToken,'content-type':'application/json'},body:JSON.stringify(data)});
-  assert.equal(r.status,200,path);return r.json();
- };
+ await new Promise(resolve=>server.listen('/fixture/broker.sock',resolve));
+ let sequence=0;
+ const rpc=(path,data)=>new Promise((resolve,reject)=>{
+  const req=http.request({socketPath:'/fixture/broker.sock',path,method:'POST',headers:{authorization:'Bearer '+dispatcherToken,'content-type':'application/json'}},res=>{
+   let raw='';res.setEncoding('utf8');res.on('data',chunk=>raw+=chunk);
+   res.on('end',()=>{try{assert.equal(res.statusCode,200,path);resolve(JSON.parse(raw));}catch(error){reject(error);}});
+  });
+  req.on('error',reject);req.end(JSON.stringify(data));
+ });
  const build='sha256:'+process.env.WORKER_IMAGE_ID.replace(/^sha256:/,'');
  async function job(type,asset){
   const j=(await sql.query("select * from submission_media.jobs where asset_id=$1 and job_type=$2 and state='queued'",[asset,type])).rows[0];
@@ -97,12 +95,18 @@ try {
   const p=await rpc('/dispatch',{job_id:j.id,asset_id:j.asset_id,job_type:j.job_type,profile:j.profile_version,state:j.state,attempt:j.attempt,correlation_id:randomUUID()});
   const execution='projects/tse-security-staging-media/locations/us-east5/jobs/media-worker-staging/executions/fixture-'+p.permit_id;
   await rpc('/bind',{permit_id:p.permit_id,execution_name:execution});
-  const remote=new RemoteBroker({...config,EXECUTION_PERMIT_ID:p.permit_id,EXECUTION_NAME:execution},{
-   token:async()=>workerToken,fetcher:(u,o)=>{assert.ok(u.startsWith(config.BROKER_URL+'/'));return fetch(base+u.slice(config.BROKER_URL.length),o);}
-  });
-  phase='worker pre-claim or '+type;
-  const outcome=await runOne(remote,new MediaTools('/opt/media/bin'),build);
-  console.log('Worker outcome',type,outcome?.state??'unknown');
+  phase='confined '+type;
+  const n=++sequence;
+  const message={config:{...config,EXECUTION_PERMIT_ID:p.permit_id,EXECUTION_NAME:execution},token:workerToken,build};
+  await writeFile('/fixture/job.tmp',JSON.stringify(message),{mode:0o600});
+  await rename('/fixture/job.tmp','/fixture/job-'+n);
+  const deadline=Date.now()+30000;
+  let outcome;
+  while(!outcome&&Date.now()<deadline){
+   try{outcome=JSON.parse(await readFile('/fixture/result-'+n,'utf8'));}
+   catch(error){if(error.code!=='ENOENT')throw error;await delay(200);}
+  }
+  if(!outcome?.ok)throw Error(outcome?.code??'Worker result timed out');
   const done=(await sql.query('select state,attempt from submission_media.jobs where id=$1',[j.id])).rows[0];
   assert.deepEqual(done,{state:'succeeded',attempt:1});
   console.log('Verified fenced job',type);

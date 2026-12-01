@@ -28,7 +28,7 @@ jobs:
           test "$(git rev-parse HEAD^{tree})" = b7ccc2f92b74dd19078914dd2327b86527455df0
           python3 -c 'import ctypes; c=ctypes.CDLL(None,use_errno=True); abi=c.syscall(444,0,0,1); print(f"Landlock ABI {abi}"); assert abi>=3'
           mkdir -p "$RUNNER_TEMP/pr92-fixture"
-          cp fixture-config/.github/pr92-fixture/{launch.sh,exercise.mjs} "$RUNNER_TEMP/pr92-fixture/"
+          cp fixture-config/.github/pr92-fixture/{launch.sh,exercise.mjs,worker.mjs} "$RUNNER_TEMP/pr92-fixture/"
           rm -rf fixture-config
           npm ci --ignore-scripts
           docker build -f workers/media/Dockerfile --build-arg SOURCE_REVISION="$(git rev-parse HEAD)" --build-arg SOURCE_TREE="$(git rev-parse HEAD^{tree})" -t pr92-local-proof:fixture .

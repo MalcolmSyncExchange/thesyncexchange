@@ -5,9 +5,9 @@ root=$PWD
 name="tse-pr92-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
 scratch=$(mktemp -d)
 cleanup() {
-  docker rm -fv "$name-broker" "$name-storage" "$name-rest" "$name-auth" "$name-db" >/dev/null 2>&1 || :
+  docker rm -fv "$name-worker" "$name-broker" "$name-storage" "$name-rest" "$name-auth" "$name-db" >/dev/null 2>&1 || :
   docker network rm "$name" >/dev/null 2>&1 || :
-  rm -rf "$scratch"
+  sudo rm -rf "$scratch"
 }
 trap cleanup EXIT
 password=$(openssl rand -hex 24)
@@ -99,8 +99,27 @@ cp tests/helpers/immutable-source-fixture.mjs "$scratch/immutable-source-fixture
 printf '\nexport function registerNativeFixtureSource(db,value){ ready.set(db,value); }\n' >> "$scratch/immutable-source-fixture.mjs"
 chmod 644 "$scratch/immutable-source-fixture.mjs"
 export WORKER_IMAGE_ID=$(docker image inspect pr92-local-proof:fixture -f '{{.Id}}')
+mkdir "$scratch/exchange"
+sudo chown 1000:1000 "$scratch/exchange"
+chmod 755 "$scratch"
+# The controller shares only a fixture-local Unix socket and per-job command
+# files. The unchanged parser receives its ordinary explicit empty environment.
+docker run -d --pull never --name "$name-worker" --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 \
+ --tmpfs /work:rw,noexec,nosuid,nodev,size=512m,mode=700,uid=1000,gid=1000 \
+ --mount "type=bind,src=$scratch/exchange,dst=/fixture" \
+ --mount "type=bind,src=$(dirname "$0")/worker.mjs,dst=/fixture-worker.mjs,readonly" \
+ --entrypoint /usr/local/bin/node pr92-local-proof:fixture /fixture-worker.mjs >/dev/null
+for i in $(seq 1 40); do
+ if sudo test -f "$scratch/exchange/worker-ready"; then echo 'Network-disabled confined worker ready'; break; fi
+ if [ "$i" = 40 ] || [ "$(docker inspect -f '{{.State.Running}}' "$name-worker")" != true ]; then
+  docker logs "$name-worker" 2>&1 | grep -E 'audio_unreadable|MediaError' || :
+  echo 'Network-disabled worker failed pre-claim verification' >&2; exit 1
+ fi
+ sleep 0.25
+done
 docker run --rm --pull never --network "$name" --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 \
  --tmpfs /work:rw,noexec,nosuid,nodev,size=512m,mode=700,uid=1000,gid=1000 \
+ --mount "type=bind,src=$scratch/exchange,dst=/fixture" \
  --mount "type=bind,src=$root,dst=/src,readonly" \
  --mount "type=bind,src=$scratch/immutable-source-fixture.mjs,dst=/src/tests/helpers/immutable-source-fixture.mjs,readonly" \
  --mount "type=bind,src=$(dirname "$0")/exercise.mjs,dst=/exercise.mjs,readonly" \

@@ -21,7 +21,7 @@ function socketFetch(url,options){
 }
 const tools=new MediaTools('/opt/media/bin');
 await tools.verify();
-await writeFile('/fixture/worker-ready','ready',{mode:0o600});
+await writeFile('/fixture/worker-ready','ready',{mode:0o640});
 const until=Date.now()+180000;
 for(let seq=1;seq<=6;seq++){
  let command;
@@ -36,7 +36,7 @@ for(let seq=1;seq<=6;seq++){
   await runOne(remote,tools,command.build);
   result={ok:true};
  }catch(error){result={ok:false,code:error.code??'WORKER_ERROR'};}
- await writeFile('/fixture/result.tmp',JSON.stringify(result),{mode:0o600});
+ await writeFile('/fixture/result.tmp',JSON.stringify(result),{mode:0o640});
  await rename('/fixture/result.tmp','/fixture/result-'+seq);
  if(!result.ok)process.exit(1);
 }

@@ -14,7 +14,7 @@ import {STAGING} from '/src/services/media-broker/common.mjs';
 
 const sql=new pg.Client({host:'db',user:'supabase_admin',password:process.env.DB_PASSWORD,database:'postgres'});
 const pool=new pg.Pool({host:'db',user:'fixture_broker',password:process.env.BROKER_PASSWORD,database:'postgres',options:'-c role=submission_media_broker'});
-process.umask(0o077);
+process.umask(0o007);
 const db={query:(q,p)=>sql.query(q,p),exec:q=>sql.query(q)};
 const digest=b=>createHash('sha256').update(b).digest('hex');
 function jwt(role,sub,session_id){
@@ -98,7 +98,7 @@ try {
   phase='confined '+type;
   const n=++sequence;
   const message={config:{...config,EXECUTION_PERMIT_ID:p.permit_id,EXECUTION_NAME:execution},token:workerToken,build};
-  await writeFile('/fixture/job.tmp',JSON.stringify(message),{mode:0o600});
+  await writeFile('/fixture/job.tmp',JSON.stringify(message),{mode:0o640});
   await rename('/fixture/job.tmp','/fixture/job-'+n);
   const deadline=Date.now()+30000;
   let outcome;

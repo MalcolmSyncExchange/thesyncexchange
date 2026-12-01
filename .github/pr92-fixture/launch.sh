@@ -15,6 +15,23 @@ jwt=$(openssl rand -hex 48)
 echo "::add-mask::$password"
 echo "::add-mask::$jwt"
 export DB_PASSWORD="$password" FIXTURE_JWT="$jwt"
+worker_uid=42092
+broker_uid=42093
+socket_gid=42094
+aggregate_tasks(){
+  ps -eLo ruid= | awk -v phase="$1" -v worker="$worker_uid" '$1==1000{shared++} $1==worker{dedicated++}
+    END{printf "host tasks %s: UID 1000=%d dedicated UID %s=%d\n",phase,shared,worker,dedicated}'
+}
+decoder(){
+  local phase=$1 uid=$2 status init=()
+  if [ "${3:-}" = init ]; then init=(--init); fi
+  if docker run --rm --pull never --network none --cap-drop ALL --security-opt no-new-privileges --read-only     "${init[@]}" --user "$uid:$uid" --tmpfs "/work:rw,noexec,nosuid,nodev,size=512m,mode=700,uid=$uid,gid=$uid"     --entrypoint /usr/local/bin/node pr92-local-proof:fixture --test --test-name-pattern='source: WAV' /app/tests/media-worker-media.test.mjs     > "$scratch/decoder-$phase-$uid.log" 2>&1; then status=0; else status=$?; fi
+  printf 'stock confined decoder %s uid=%s exit=%s\n' "$phase" "$uid" "$status"
+  return "$status"
+}
+aggregate_tasks before
+decoder before 1000 || :
+decoder before "$worker_uid"
 docker network create --internal "$name" >/dev/null
 test "$(docker network inspect -f '{{.Internal}}' "$name")" = true
 db_image=public.ecr.aws/supabase/postgres@sha256:6942962433a569e87f228b4d4ab7e11db5deca64e43babb3a038443ad6c4f1bb
@@ -92,6 +109,13 @@ docker run -d --pull never --network "$name" --name "$name-rest" --network-alias
  -e PGRST_DB_URI="postgres://authenticator:$password@db:5432/postgres" -e PGRST_DB_SCHEMAS=public,storage -e PGRST_DB_ANON_ROLE=anon -e PGRST_JWT_SECRET="$jwt" "$rest_image" >/dev/null
 for service in db storage rest auth; do test "$(docker inspect -f '{{len .HostConfig.PortBindings}}' "$name-$service")" = 0; done
 echo 'Private database, Storage and REST replay completed with no published ports'
+aggregate_tasks after
+decoder after 1000 || :
+if ! decoder after "$worker_uid"; then
+  decoder after-init "$worker_uid" init || :
+  echo 'Dedicated worker failed the unchanged after-services decoder control'
+  exit 1
+fi
 export BROKER_PASSWORD=$(openssl rand -hex 24)
 echo "::add-mask::$BROKER_PASSWORD"
 printf "create role fixture_broker login noinherit password '%s'; grant submission_media_broker to fixture_broker;\n" "$BROKER_PASSWORD" | admin
@@ -100,12 +124,13 @@ printf '\nexport function registerNativeFixtureSource(db,value){ ready.set(db,va
 chmod 644 "$scratch/immutable-source-fixture.mjs"
 export WORKER_IMAGE_ID=$(docker image inspect pr92-local-proof:fixture -f '{{.Id}}')
 mkdir "$scratch/exchange"
-sudo chown 1000:1000 "$scratch/exchange"
+sudo chown "$worker_uid:$socket_gid" "$scratch/exchange"
+sudo chmod 2770 "$scratch/exchange"
 chmod 755 "$scratch"
 # The controller shares only a fixture-local Unix socket and per-job command
 # files. The unchanged parser receives its ordinary explicit empty environment.
-docker run -d --pull never --name "$name-worker" --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 \
- --tmpfs /work:rw,noexec,nosuid,nodev,size=512m,mode=700,uid=1000,gid=1000 \
+docker run -d --pull never --name "$name-worker" --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user "$worker_uid:$worker_uid" --group-add "$socket_gid" \
+ --tmpfs "/work:rw,noexec,nosuid,nodev,size=512m,mode=700,uid=$worker_uid,gid=$worker_uid" \
  --mount "type=bind,src=$scratch/exchange,dst=/fixture" \
  --mount "type=bind,src=$(dirname "$0")/worker.mjs,dst=/fixture-worker.mjs,readonly" \
  --entrypoint /usr/local/bin/node pr92-local-proof:fixture /fixture-worker.mjs >/dev/null
@@ -117,8 +142,8 @@ for i in $(seq 1 40); do
  fi
  sleep 0.25
 done
-docker run --rm --pull never --network "$name" --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 \
- --tmpfs /work:rw,noexec,nosuid,nodev,size=512m,mode=700,uid=1000,gid=1000 \
+docker run --rm --pull never --network "$name" --read-only --cap-drop ALL --security-opt no-new-privileges --user "$broker_uid:$broker_uid" --group-add "$socket_gid" \
+ --tmpfs "/work:rw,noexec,nosuid,nodev,size=512m,mode=700,uid=$broker_uid,gid=$broker_uid" \
  --mount "type=bind,src=$scratch/exchange,dst=/fixture" \
  --mount "type=bind,src=$root,dst=/src,readonly" \
  --mount "type=bind,src=$scratch/immutable-source-fixture.mjs,dst=/src/tests/helpers/immutable-source-fixture.mjs,readonly" \

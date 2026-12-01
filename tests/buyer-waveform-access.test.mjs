@@ -49,3 +49,23 @@ test('database locator requires live Buyer session, approved current preview, pr
     await db.query('delete from auth.sessions where id=$1',[session]);await assert.rejects(service(db,'marketplace_waveform_locator',args),e=>e.code==='42501');
   }finally{await db.close();}
 });
+
+test('candidate reservation and abandonment preserve the exact published Buyer waveform locator',async()=>{
+  const db=await fixture();try{
+    const {artist,revision}=await import('./helpers/music-uploads-fixture.mjs');
+    configureSyntheticPreview(db,{waveformBytes:48512});await published(db);
+    const session=randomUUID();await db.query('insert into auth.sessions(id,user_id) values($1,$2)',[session,ids.buyer]);
+    const args=[ids.buyer,session,ids.live];
+    const before=await service(db,'marketplace_waveform_locator',args);
+    const submission=(await db.query('select id from submission_media.submissions where track_id=$1',[ids.live])).rows[0].id;
+    // The retained catalog helper makes a foundation reservation directly.
+    // Model the matching normal workbench upload row for the linked master.
+    await db.exec('update submission_media.capabilities set reservations_enabled=true');
+    await db.query(`insert into submission_media.upload_files(asset_id,submission_id,role,label)
+      select working_master_id,id,'master','Fixture master' from submission_media.submissions where id=$1`,[submission]);
+    const candidate=await artist(db,'media_edit_candidate_reserve',[submission,'source_master','Replacement.wav',100,await revision(db,submission),randomUUID()]);
+    assert.deepEqual(await service(db,'marketplace_waveform_locator',args),before);
+    await artist(db,'media_edit_candidate_abandon',[submission,candidate.asset_id,await revision(db,submission)]);
+    assert.deepEqual(await service(db,'marketplace_waveform_locator',args),before);
+  }finally{await db.close();}
+});

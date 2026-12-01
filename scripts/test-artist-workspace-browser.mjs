@@ -413,8 +413,13 @@ try {
     const pagination = catalog.getByRole("navigation", { name: "Catalog pages" });
     const firstTrack = catalog.getByRole("link", { name: trackTitle, exact: true });
     const draft = submissions.getByRole("link", { name: new RegExp(submissionDraft.title) });
-    for (const width of [1440, 390, 320]) {
+    const viewports = [
+      [561, "light"], [560, "light"], [600, "light"], [768, "light"], [561, "dark"],
+      [1440, "light"], [390, "light"], [320, "light"],
+    ];
+    for (const [width, scheme] of viewports) {
       await page.setViewportSize({ width, height: 844 });
+      await page.emulateMedia({ colorScheme: scheme });
       await go("catalog");
       await expect(draft).toBeVisible();
       await expect(manage).toHaveAttribute("href", "/artist/catalog/manage");
@@ -424,6 +429,25 @@ try {
       await expect(submissions.getByRole("link", { name: new RegExp(reviewedSubmission.title) }))
         .toHaveAttribute("href", "/artist/submit?draft=" + reviewedSubmission.id);
       await expect(submissions.getByRole("link", { name: "All drafts" })).toHaveAttribute("href", "/artist/submit");
+      const headerTargets = await catalog.locator("header a").evaluateAll(actions => actions.map(action => {
+        const { left, top, right, bottom, height } = action.getBoundingClientRect();
+        const inset = 6;
+        const points = [[left + inset, top + inset], [right - inset, top + inset],
+          [left + inset, bottom - inset], [right - inset, bottom - inset]];
+        return {
+          label: action.textContent,
+          left: Math.round(left),
+          right: Math.round(right),
+          fullTarget: left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight && height >= 44 &&
+            points.every(([x, y]) => action.contains(document.elementFromPoint(x, y))),
+        };
+      }));
+      console.log("MY TRACKS HEADER", width, scheme, JSON.stringify(headerTargets));
+      if (width === 561) await page.screenshot({ path: path.join(output, `my-tracks-header-561-${scheme}.png`) });
+      assert.equal(headerTargets.length, 2);
+      assert.ok(headerTargets.every(target => target.fullTarget),
+        `Both header actions must be fully in view and hittable at ${width}px (${scheme})`);
+
       const layout = await catalog.evaluate(root => {
         const bounds = root.getBoundingClientRect();
         const section = root.querySelector('[aria-label="Saved music submissions"]');

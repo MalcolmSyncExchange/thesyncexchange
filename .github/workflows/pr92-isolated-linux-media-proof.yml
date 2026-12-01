@@ -1,0 +1,28 @@
+name: PR92 isolated Linux media fixture
+on:
+  push:
+    branches: [codex/pr92-isolated-linux-media-proof]
+    paths: [.github/workflows/pr92-isolated-linux-media-proof.yml]
+permissions:
+  contents: read
+jobs:
+  confined-worker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ae47bd060dea83e2986049317d126cf01b5cc8d0
+          persist-credentials: false
+      - name: Verify exact source and Linux ABI
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = ae47bd060dea83e2986049317d126cf01b5cc8d0
+          test "$(git rev-parse HEAD^{tree})" = b7ccc2f92b74dd19078914dd2327b86527455df0
+          test "$(uname -m)" = x86_64
+          python3 -c 'import ctypes; c=ctypes.CDLL(None,use_errno=True); abi=c.syscall(444,0,0,1); print(f"Landlock ABI {abi} errno {ctypes.get_errno()}"); assert abi>=3'
+      - name: Build pinned worker and run confined decoding
+        run: |
+          set -euo pipefail
+          docker build -f workers/media/Dockerfile --build-arg SOURCE_REVISION="$(git rev-parse HEAD)" --build-arg SOURCE_TREE="$(git rev-parse HEAD^{tree})" -t pr92-local-proof:fixture .
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --read-only --user 1000:1000 --tmpfs /work:rw,noexec,nosuid,nodev,size=512m,mode=700,uid=1000,gid=1000 --entrypoint /usr/local/bin/node pr92-local-proof:fixture --test --test-name-pattern='source: WAV' /app/tests/media-worker-media.test.mjs

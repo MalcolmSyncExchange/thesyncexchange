@@ -7,13 +7,16 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import type { BaseSyntheticEvent, FormEvent, InputHTMLAttributes, ReactNode, RefObject } from "react";
 import { forwardRef, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
-import { ArrowLeft, ArrowUpRight, AudioLines, ListMusic, Plus, Tags, UsersRound } from "lucide-react";
+import Image from "next/image";
+import { ArrowLeft, AudioLines, ListMusic, Plus, Tags, UsersRound } from "lucide-react";
 import type { FieldError, FieldErrors, FieldErrorsImpl, Merge } from "react-hook-form";
 import { Controller, useFieldArray, useForm, useWatch } from "react-hook-form";
 import { useRouter } from "next/navigation";
 
 import { ArtistInfo } from "@/components/artist/artist-info";
 import { ArtistPageHeading } from "@/components/artist/artist-page-heading";
+import { EditTrackAudio } from "@/components/artist/tracks/edit-track-audio";
+import type { EditTrackMedia } from "@/components/artist/tracks/edit-track-media-data";
 import { Button } from "@/components/ui/button";
 import { DomainStatus } from "@/components/ui/domain-status";
 import { Input } from "@/components/ui/input";
@@ -157,12 +160,12 @@ export function SubmitMusicForm({
   mode = "create",
   track,
   submitDebugEnabled = false,
-  managedAudioHref,
+  editMedia,
 }: {
   mode?: "create" | "edit";
   track?: Track;
   submitDebugEnabled?: boolean;
-  managedAudioHref?: string;
+  editMedia?: EditTrackMedia;
 }) {
   const router = useRouter();
   const capture = useAnalytics();
@@ -175,6 +178,7 @@ export function SubmitMusicForm({
   const [submitMode, setSubmitMode] = useState<"draft" | "publish">("draft");
   const [assetErrors, setAssetErrors] = useState<Record<string, string>>({});
   const [assetNames, setAssetNames] = useState<{ coverArt?: string; audioFile?: string; previewFile?: string; waveformFile?: string }>({});
+  const [artworkFile, setArtworkFile] = useState<File | null>(null);
   const [isPending, startTransition] = useTransition();
   const coverArtInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
@@ -215,6 +219,8 @@ export function SubmitMusicForm({
     if (!editing || !state.focus) return;
     const frame = requestAnimationFrame(() => {
       const invalid = state.focus === "field" ? formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"], [data-editor-invalid]') : null;
+      const disclosure = invalid?.closest("details");
+      if (disclosure) disclosure.open = true;
       const target = invalid ?? feedbackRef.current;
       target?.focus({ preventScroll: true });
       target?.scrollIntoView({ block: "center" });
@@ -282,6 +288,7 @@ export function SubmitMusicForm({
       });
       setAssetNames({});
       setAssetErrors({});
+      setArtworkFile(null);
       setSubmitMode("draft");
       if (state.redirectTo) {
         router.push(state.redirectTo);
@@ -550,9 +557,11 @@ export function SubmitMusicForm({
     </div>
   );
 
-  function selectAsset(asset: "audioFile" | "previewFile" | "coverArt" | "waveformFile", name?: string) {
-    setAssetNames(current => ({ ...current, [asset]: name }));
-    setAssetErrors(current => ({ ...current, [asset]: "" }));
+  function selectAsset(asset: keyof typeof assetRules, file?: File) {
+    const error = editing ? validateAssetFile(file, assetRules[asset], false) : null;
+    setAssetNames(current => ({ ...current, [asset]: file?.name }));
+    setAssetErrors(current => ({ ...current, [asset]: error ?? "" }));
+    if (asset === "coverArt") setArtworkFile(file && !error ? file : null);
   }
 
   const metadata = (
@@ -610,40 +619,55 @@ export function SubmitMusicForm({
     </EditorSection>
   );
 
+  const masterPicker = (
+    <AssetPicker id="audioFile" testId="track-audio-input" inputRef={audioInputRef} rule={assetRules.audioFile}
+      label={editing ? "Private master recording" : audioFileRequired ? requiredLabel("Full Audio") : optionalLabel("Full Audio")}
+      description={editing ? "This upload does not generate a Buyer preview." : "The full-quality source stays private. Buyers hear the separate preview."}
+      stored={Boolean(track?.audio_file_path || track?.audio_file_url)} selected={assetNames.audioFile} error={assetErrors.audioFile}
+      requirement={editing && !track?.audio_file_path && !track?.audio_file_url ? "Required to save" : undefined}
+      action={editing ? (track?.audio_file_path ? "Replace master" : "Choose master") : undefined}
+      onSelect={file => selectAsset("audioFile", file)} />
+  );
+  const previewPicker = (
+    <AssetPicker id="previewFile" testId="track-preview-input" inputRef={previewInputRef} rule={assetRules.previewFile}
+      label={editing ? "Buyer preview audio" : previewFileRequired ? requiredLabel("Preview Audio") : optionalLabel("Preview Audio")}
+      description="A separate clip for Buyer discovery and Buyer Preview."
+      stored={Boolean(track?.preview_file_path)} selected={assetNames.previewFile} error={assetErrors.previewFile}
+      requirement={editing && previewFileRequired ? "Required for review" : undefined}
+      action={editing ? "Choose preview file" : undefined}
+      onSelect={file => selectAsset("previewFile", file)} />
+  );
+  const artworkPicker = (
+    <AssetPicker id="coverArtFile" testId="track-cover-art-input" inputRef={coverArtInputRef} rule={assetRules.coverArt}
+      label={editing ? "Artwork file" : coverArtRequired ? requiredLabel("Cover art") : optionalLabel("Cover art")}
+      description={editing ? "Choose a clear image for Buyer Preview. Save the track to apply your replacement." : "The image shown with the track to buyers."}
+      stored={Boolean(track?.cover_art_path || track?.cover_art_url)} selected={assetNames.coverArt} error={assetErrors.coverArt}
+      requirement={editing && !track?.cover_art_path && !track?.cover_art_url ? "Required to save" : undefined}
+      action={editing ? (track?.cover_art_url ? "Replace artwork" : "Choose artwork") : undefined}
+      onSelect={file => selectAsset("coverArt", file)} />
+  );
+  const waveformPicker = (
+    <AssetPicker id="waveformFile" inputRef={waveformInputRef} rule={assetRules.waveformFile} label={optionalLabel("Waveform Preview")}
+      description="An existing waveform file used by the preview player."
+      stored={Boolean(track?.waveform_path || track?.waveform_preview_url)} selected={assetNames.waveformFile} error={assetErrors.waveformFile}
+      action={editing ? "Choose waveform file" : undefined}
+      onSelect={file => selectAsset("waveformFile", file)} />
+  );
   const assets = (
     <EditorSection section={editorSections[1]} editing={editing} legacyTitle="Audio and artwork"
-      description="Keep the full recording private and choose the clip and artwork buyers can see."
-      action={editing && managedAudioHref && (
-        <Button asChild variant="outline" size="lg" className="shrink-0 px-3">
-          <Link href={managedAudioHref} onNavigate={confirmLeave}>Manage private audio <ArrowUpRight aria-hidden="true" className="size-4" /></Link>
-        </Button>
-      )}>
-      <div className="grid gap-3 lg:grid-cols-2">
-        <AssetPicker id="audioFile" testId="track-audio-input" inputRef={audioInputRef} rule={assetRules.audioFile}
-          label={editing ? "Private master recording" : audioFileRequired ? requiredLabel("Full Audio") : optionalLabel("Full Audio")}
-          description="The full-quality source stays private. Buyers hear the separate preview."
-          help={editing ? "The master is the full sound recording. Access is limited to authorized workflows." : undefined}
-          stored={Boolean(track?.audio_file_path || track?.audio_file_url)} selected={assetNames.audioFile} error={assetErrors.audioFile}
-          requirement={editing && !track?.audio_file_path && !track?.audio_file_url ? "Required to save" : undefined}
-          onSelect={name => selectAsset("audioFile", name)} />
-        <AssetPicker id="previewFile" testId="track-preview-input" inputRef={previewInputRef} rule={assetRules.previewFile}
-          label={editing ? "Buyer preview audio" : previewFileRequired ? requiredLabel("Preview Audio") : optionalLabel("Preview Audio")}
-          description="The sample buyers can play in discovery and Buyer Preview."
-          help={editing ? "Choose a short excerpt that represents the track. A preview is required before you submit for review." : undefined}
-          stored={Boolean(track?.preview_file_path)} selected={assetNames.previewFile} error={assetErrors.previewFile}
-          requirement={editing && previewFileRequired ? "Required for review" : undefined}
-          onSelect={name => selectAsset("previewFile", name)} />
-        <AssetPicker id="coverArtFile" testId="track-cover-art-input" inputRef={coverArtInputRef} rule={assetRules.coverArt}
-          label={editing ? "Cover artwork" : coverArtRequired ? requiredLabel("Cover art") : optionalLabel("Cover art")}
-          description="The image shown with the track to buyers."
-          stored={Boolean(track?.cover_art_path || track?.cover_art_url)} selected={assetNames.coverArt} error={assetErrors.coverArt}
-          requirement={editing && !track?.cover_art_path && !track?.cover_art_url ? "Required to save" : undefined}
-          onSelect={name => selectAsset("coverArt", name)} />
-        <AssetPicker id="waveformFile" inputRef={waveformInputRef} rule={assetRules.waveformFile} label={editing ? "Waveform (optional)" : optionalLabel("Waveform Preview")}
-          description="A visual outline of the audio used by the preview player."
-          stored={Boolean(track?.waveform_path || track?.waveform_preview_url)} selected={assetNames.waveformFile} error={assetErrors.waveformFile}
-          onSelect={name => selectAsset("waveformFile", name)} />
-      </div>
+      description="Check your private recording, the clip buyers can hear, and the artwork that appears with the track.">
+      {editing && track && editMedia ? (
+        <EditTrackAudio media={editMedia} legacyMaster={Boolean(track.audio_file_path)} savedBuyerClip={Boolean(track.preview_file_path)}
+          buyerPreviewHref={`/artist/tracks/${track.slug}/preview`} onNavigate={confirmLeave}
+          artwork={<>
+            <ArtworkPreview saved={track.cover_art_url} file={artworkFile} />
+            {editMedia.kind === "legacy" && artworkPicker}
+          </>}
+          legacyMasterPicker={editMedia.kind === "legacy" ? masterPicker : undefined}
+          legacyOptions={editMedia.kind === "legacy" ? <>{previewPicker}{waveformPicker}</> : undefined} />
+      ) : (
+        <div className="grid gap-3 lg:grid-cols-2">{masterPicker}{previewPicker}{artworkPicker}{waveformPicker}</div>
+      )}
     </EditorSection>
   );
 
@@ -841,34 +865,84 @@ function Field({ id, label, error, helperText, help, children }: {
   );
 }
 
-function AssetPicker({ id, testId, label, description, help, rule, requirement, stored, selected, error, inputRef, onSelect }: {
+function AssetPicker({ id, testId, label, description, rule, requirement, stored, selected, error, inputRef, action, onSelect }: {
   id: string;
   testId?: string;
   label: string;
   description: string;
-  help?: string;
   rule: (typeof assetRules)[keyof typeof assetRules];
   requirement?: string;
   stored: boolean;
   selected?: string;
   error?: string;
   inputRef: RefObject<HTMLInputElement | null>;
-  onSelect: (name?: string) => void;
+  action?: string;
+  onSelect: (file?: File) => void;
 }) {
   return (
     <div className="min-w-0 space-y-2 rounded-lg border border-border bg-muted/20 p-3">
-      <Field id={id} label={label} help={help} helperText={`${description} ${assetRuleText(rule)}.`} error={error}>
-        {controlProps => <Input {...controlProps} data-testid={testId} ref={inputRef} type="file"
-          accept={rule.allowedExtensions.join(",")}
-          className="min-h-11 min-w-0 cursor-pointer text-sm"
-          aria-describedby={[controlProps["aria-describedby"], id + "-state"].filter(Boolean).join(" ")}
-          onChange={event => onSelect(event.target.files?.[0]?.name)} />}
+      <Field id={id} label={label} helperText={`${description} ${assetRuleText(rule)}.`} error={error}>
+        {controlProps => {
+          const picker = <Input {...controlProps} data-testid={testId} ref={inputRef} type="file"
+            accept={rule.allowedExtensions.join(",")}
+            className={action ? "sr-only" : "min-h-11 min-w-0 cursor-pointer text-sm"}
+            aria-describedby={[controlProps["aria-describedby"], id + "-state"].filter(Boolean).join(" ")}
+            onChange={event => onSelect(event.target.files?.[0])} />;
+          return action ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor={id} className="relative inline-flex min-h-11 cursor-pointer items-center rounded-md border border-border bg-background px-3 text-sm font-medium focus-within:ring-2 focus-within:ring-ring">
+                {picker}<span aria-hidden="true">{action}</span>
+              </label>
+              {selected && <Button type="button" variant="ghost" size="lg" className="px-3" onClick={() => {
+                if (inputRef.current) { inputRef.current.value = ""; inputRef.current.focus(); }
+                onSelect();
+              }}>Clear selection</Button>}
+            </div>
+          ) : picker;
+        }}
       </Field>
       <div id={id + "-state"} className="flex flex-wrap items-center gap-2">
         <DomainStatus tone={requirement ? "warning" : "neutral"}>{stored ? "File saved" : requirement || "No file saved"}</DomainStatus>
-        {selected && <p className="min-w-0 break-all text-xs font-medium">Selected for next save: {selected}</p>}
+        {selected && <p className="min-w-0 break-all text-xs font-medium">{error ? "Selection needs attention" : "Selected for next save"}: {selected}</p>}
       </div>
     </div>
+  );
+}
+
+function ArtworkPreview({ saved, file }: { saved?: string | null; file: File | null }) {
+  const [selected, setSelected] = useState<{ file: File; url: string } | null>(null);
+
+  useEffect(() => {
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const frame = requestAnimationFrame(() => setSelected({ file, url }));
+    return () => {
+      cancelAnimationFrame(frame);
+      URL.revokeObjectURL(url);
+    };
+  }, [file]);
+
+  const candidate = selected?.file === file ? selected?.url : undefined;
+  return (
+    <div className={candidate ? "grid grid-cols-2 gap-3" : ""}>
+      <ArtworkImage src={saved} label="Current track artwork" />
+      {candidate && <ArtworkImage src={candidate} label="Selected artwork · not saved" />}
+    </div>
+  );
+}
+
+function ArtworkImage({ src, label }: { src?: string | null; label: string }) {
+  const [failed, setFailed] = useState<string>();
+  const supported = src && /^(https?:\/\/|blob:|\/(?!\/))/i.test(src);
+  return (
+    <figure className="min-w-0 space-y-1.5">
+      <div className="relative grid aspect-square max-h-60 place-items-center overflow-hidden rounded-lg border border-border bg-muted/30 p-3 text-center text-xs text-muted-foreground">
+        {supported && src !== failed ? (
+          <Image src={src} alt={label} fill unoptimized className="object-contain" onError={() => setFailed(src)} />
+        ) : src ? "Image preview unavailable" : "No saved artwork"}
+      </div>
+      <figcaption className="text-xs font-medium">{label}</figcaption>
+    </figure>
   );
 }
 

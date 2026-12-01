@@ -1,6 +1,8 @@
 // Production Next with a loopback Auth/PostgREST fixture. No hosted writes or real media.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import sharp from "sharp";
 import { mkdir, open } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
@@ -39,10 +41,54 @@ const track = {
   track_license_options: licenses.map((license, i) => ({ id: license.id, license_type_id: license.id,
     active: true, price_cents: [150000, 500000, 1950000][i], license_types: license })),
 };
+const privateSeconds = 60;
+const master = { id: "40466666-6666-4666-8666-666666666666", kind: "source_master", state: "ready",
+  duration_us: privateSeconds * 1000000, filename: "Synthetic Midnight Drive master.wav", accepted: true };
+const waveform = { id: "40477777-7777-4777-8777-777777777777", kind: "waveform", state: "ready", source_id: master.id, accepted: true };
+const generated = { id: "40488888-8888-4888-8888-888888888888", kind: "buyer_preview", state: "ready", source_id: master.id,
+  duration_us: 30000000, start_ms: 12000, end_ms: 42000, accepted: true };
+const derivedPath = "fixture/" + waveform.id;
+const waveformBytes = Buffer.alloc(512 + privateSeconds * 100 * 4);
+const waveformHeader = Buffer.from(JSON.stringify({ encoding: "waveform_minmax_i16_v1", profile: "waveform-minmax-v1",
+  points_per_second: 100, duration_us: master.duration_us, points: privateSeconds * 100, source_sha256: "a".repeat(64) }));
+waveformBytes.writeUInt32LE(waveformHeader.length, 0);
+waveformHeader.copy(waveformBytes, 4);
+for (let point = 0; point < privateSeconds * 100; point++) {
+  const amplitude = Math.floor(300 + 7000 * Math.abs(Math.sin(point * .031) * Math.cos(point * .91)));
+  waveformBytes.writeInt16LE(-amplitude, 512 + point * 4);
+  waveformBytes.writeInt16LE(amplitude, 514 + point * 4);
+}
+const originalWav = Buffer.alloc(44 + privateSeconds * 8000 * 2);
+originalWav.write("RIFF", 0); originalWav.writeUInt32LE(originalWav.length - 8, 4); originalWav.write("WAVEfmt ", 8);
+originalWav.writeUInt32LE(16, 16); originalWav.writeUInt16LE(1, 20); originalWav.writeUInt16LE(1, 22);
+originalWav.writeUInt32LE(8000, 24); originalWav.writeUInt32LE(16000, 28);
+originalWav.writeUInt16LE(2, 32); originalWav.writeUInt16LE(16, 34);
+originalWav.write("data", 36); originalWav.writeUInt32LE(originalWav.length - 44, 40);
+const syntheticOriginalUrl = "https://private-media.fixture.invalid/original.wav";
+const art = await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320"><defs><linearGradient id="g"><stop stop-color="#182849"/><stop offset="1" stop-color="#0d787d"/></linearGradient></defs><rect width="320" height="320" fill="url(#g)"/><circle cx="178" cy="142" r="79" fill="#ffd0a9" opacity=".82"/><path d="M0 252 L119 151 L208 210 L320 128 L320 320 H0 Z" fill="#152c43"/></svg>')).png().toBuffer();
+let managedState = {
+  submission_id: mediaId, track_id: trackId, track_slug: track.slug, revision: 3,
+  source: master, current_source: master, preview: generated, artwork: null, waveform,
+  selection: { start_ms: 12000, end_ms: 42000 },
+  files: [{ asset: master, role: "master", label: "Master recording", retired: false }],
+  draft_data: null, draft_revision: 0,
+  derivatives: [waveform, generated], jobs: [], integrity: [], metadata: null,
+  review: { id: trackId, state: "approved" }, last_saved_at: version,
+};
+let managedReadFailure = false;
 const writes = [];
 let blocked = false;
 let settle;
 const fixture = await startAuthFixture({
+  rawHandler(req, res, { url, service }) {
+    const png = url.pathname === "/storage/v1/object/public/cover-art/" + track.cover_art_path;
+    const waveformRequest = service && url.pathname === "/storage/v1/object/authenticated/submission-derived/" + derivedPath;
+    if (req.method !== "GET" || (!png && !waveformRequest)) return false;
+    const bytes = png ? art : waveformBytes;
+    res.writeHead(200, { "content-type": png ? "image/png" : "application/octet-stream", "content-length": bytes.length });
+    res.end(bytes);
+    return true;
+  },
   restHandler(req, res, { url, session, service, body }) {
     const op = url.pathname.split("/").at(-1);
     const owner = session?.account.id === fixture.artist.id;
@@ -62,7 +108,18 @@ const fixture = await startAuthFixture({
     if (op === "catalog_publication_status" && owner) {
       return json({ [trackId]: { state: track.status === "pending_review" ? "submitted" : "draft", visible: false, blockers: [], licenseCount: 3 } });
     }
-    if (op === "media_upload_find" && owner && body.p_track === trackId) return json(mediaId);
+    if (op === "media_upload_find" && owner && body.p_track === trackId) return json(managedState ? mediaId : null);
+    if (op === "media_submission_status" && owner) return json({ reads: true, drafts: true, uploads: true, processing: true });
+    if (op === "media_upload_read" && owner && body.p_submission === mediaId) {
+      return managedReadFailure ? json({ code: "08006", message: "Synthetic read unavailable" }, 503) : json(managedState);
+    }
+    if (op === "media_upload_can_play" && owner && body.p_submission === mediaId && body.p_asset === waveform.id) return json(true);
+    if (op === "media_upload_playback_authorized" && service && body.p_actor === fixture.artist.id &&
+      body.p_submission === mediaId && body.p_asset === waveform.id) {
+      return json({ asset_id: waveform.id, bucket: "submission-derived", path: derivedPath,
+        sha256: createHash("sha256").update(waveformBytes).digest("hex"),
+        bytes: waveformBytes.length, kind: "waveform", version: "synthetic-version" });
+    }
     if (op === "license_types" && service) return json(licenses);
     if (op === "update_artist_track_atomic" && service && body.p_actor_id === fixture.artist.id && body.p_track_id === trackId) {
       writes.push(body);
@@ -123,7 +180,11 @@ try {
   }
   browser = await chromium.launch({ headless: true, channel: "chrome" });
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, hasTouch: true, colorScheme: "light" });
-  await context.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+  await context.route("**/*", route => {
+    const url = new URL(route.request().url());
+    return url.origin === origin || url.origin === fixture.url && url.pathname.startsWith("/storage/v1/object/public/cover-art/")
+      ? route.continue() : route.abort();
+  });
   const page = await context.newPage();
   page.on("pageerror", error => errors.push(error.message));
   await signIn(page, fixture.artist);
@@ -136,6 +197,12 @@ try {
         await expect(page.getByTestId("track-title-input")).toHaveValue(track.title);
         await page.evaluate(() => document.fonts.ready);
         await page.screenshot({ path: path.join(output, `editor-${width}-${scheme}.png`) });
+        const audio = page.getByRole("region", { name: "Audio & Artwork", exact: true });
+        await expect(audio.getByRole("img", { name: "Full recording waveform" })).toBeVisible();
+        const picture = audio.getByRole("img", { name: "Current track artwork" });
+        await picture.scrollIntoViewIfNeeded();
+        await expect.poll(() => picture.evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+        await audio.screenshot({ path: path.join(output, `audio-artwork-${width}-${scheme}.png`) });
         if (width === 1440 && scheme === "light") {
           await page.screenshot({ path: path.join(output, "editor-desktop-full.png"), fullPage: true });
         }
@@ -201,6 +268,110 @@ try {
     await expect(tooltip).not.toBeVisible();
   });
 
+  await check("Managed owner waveform, playback and preview timing use the working master", async () => {
+    await page.goto(origin + edit + "#track-assets");
+    const player = page.getByRole("region", { name: "Full recording and preview selection" });
+    await expect(player.getByRole("img", { name: "Full recording waveform" })).toBeVisible();
+    await expect(assets.getByText("Last audio review approved")).toBeVisible();
+    await expect(assets.getByText("Last saved working preview region", { exact: true })).toBeVisible();
+    for (const time of ["0:12.000", "0:42.000", "0:30.000"]) await expect(assets.getByText(time, { exact: true })).toBeVisible();
+    await expect(player.getByRole("button", { name: "Listen to Public Preview", exact: true })).toBeVisible();
+    await expect(assets.getByRole("link", { name: "Open saved track preview" })).toHaveAttribute("href", detail + "/preview");
+    await expect(assets.getByRole("link", { name: "Manage artwork", exact: true })).toHaveAttribute("href", "/artist/uploads?draft=" + mediaId);
+    await expect(assets.locator("input[type=file]")).toHaveCount(0);
+
+    let signs = 0;
+    await page.route("**/api/media/" + mediaId + "/" + master.id + "/original", route => {
+      signs++;
+      assert.equal(route.request().method(), "POST");
+      return route.fulfill({ json: { assetId: master.id, url: syntheticOriginalUrl, expiresAt: Date.now() + 55000 } });
+    });
+    await page.route(syntheticOriginalUrl, route => {
+      const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? "");
+      const headers = { "content-type": "audio/wav", "access-control-allow-origin": origin, "accept-ranges": "bytes" };
+      if (!range) return route.fulfill({ body: originalWav, headers });
+      const start = Number(range[1]);
+      const end = range[2] ? Math.min(Number(range[2]), originalWav.length - 1) : originalWav.length - 1;
+      return route.fulfill({ status: 206, body: originalWav.subarray(start, end + 1),
+        headers: { ...headers, "content-range": `bytes ${start}-${end}/${originalWav.length}` } });
+    });
+    const play = player.getByRole("button", { name: "Play Full Track" });
+    await play.focus();
+    assert.equal(signs, 0);
+    await play.press("Enter");
+    await expect(player.getByRole("button", { name: "Pause Full Track" })).toBeVisible();
+    await expect.poll(() => player.locator("audio").evaluate(audio => audio.currentTime)).toBeGreaterThan(0.1);
+    await player.getByRole("button", { name: "Pause Full Track" }).click();
+    const scrubber = player.getByRole("slider", { name: "Recording playback position" });
+    await expect.poll(() => player.locator("audio").evaluate(audio => audio.seekable.length)).toBeGreaterThan(0);
+    await scrubber.press("Home");
+    await expect(scrubber).toHaveAttribute("aria-valuenow", "0");
+    await scrubber.press("Shift+ArrowRight");
+    await expect(scrubber).toHaveAttribute("aria-valuenow", "10");
+    assert.equal(signs, 1);
+  });
+
+  await check("A replacement in progress, mismatched waveform, review lock and read failure stay distinct", async () => {
+    const original = managedState;
+    const replacement = { ...master, id: "40499999-9999-4999-8999-999999999999", state: "reserved" };
+    managedState = { ...original, source: null, files: [{ ...original.files[0], asset: replacement }] };
+    await page.goto(origin + edit);
+    await expect(assets.getByText("Upload incomplete")).toBeVisible();
+    await expect(assets.getByText(/Saved master retained:/)).toBeVisible();
+    await expect(assets.getByRole("img", { name: "Full recording waveform" })).toHaveCount(0);
+
+    managedState = { ...original, waveform: { ...waveform, source_id: replacement.id }, review: { id: trackId, state: "pending" } };
+    await page.reload();
+    await expect(assets.getByText("Audio review pending")).toBeVisible();
+    await expect(assets.getByText("Replacement and preview changes are locked during audio review.")).toBeVisible();
+    await expect(assets.getByRole("region", { name: "Full recording and preview selection" })).toHaveCount(0);
+
+    managedReadFailure = true;
+    await page.reload();
+    await expect(assets.getByText(/Managed audio status is unavailable/)).toBeVisible();
+    await expect(assets.getByRole("link", { name: "Manage private audio" })).toBeVisible();
+    await expect(assets.locator("input[type=file]")).toHaveCount(0);
+    managedReadFailure = false;
+    managedState = { ...original, selection: { start_ms: null, end_ms: null } };
+    await page.reload();
+    await expect(assets.getByRole("img", { name: "Full recording waveform" })).toBeVisible();
+    await expect(assets.getByText("Last saved working preview region", { exact: true })).toHaveCount(0);
+    managedState = original;
+  });
+
+  await check("Legacy artwork previews the selection beside the saved image and clears without a write", async () => {
+    const managed = managedState;
+    managedState = null;
+    await page.goto(origin + edit + "?fixture=legacy#track-assets");
+    await expect(assets.getByText(/no managed waveform/i)).toBeVisible();
+    await expect(assets.getByText("Replace master", { exact: true })).toBeVisible();
+    await expect(assets.getByRole("link", { name: "Manage private audio" })).toHaveCount(0);
+    const picture = assets.getByRole("img", { name: "Current track artwork" });
+    await picture.scrollIntoViewIfNeeded();
+    await expect.poll(() => picture.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true);
+    const input = page.getByTestId("track-cover-art-input");
+    await input.setInputFiles({ name: "replacement.png", mimeType: "image/png", buffer: art });
+    await expect(assets.getByRole("img", { name: "Selected artwork · not saved" })).toBeVisible();
+    await expect(picture).toBeVisible();
+    await expect(actions.getByRole("status")).toHaveText("Unsaved changes");
+    const clear = assets.getByRole("button", { name: "Clear selection", exact: true });
+    await clear.press("Enter");
+    await expect(input).toBeFocused();
+    await expect(assets.getByRole("img", { name: "Selected artwork · not saved" })).toHaveCount(0);
+    await expect(actions.getByRole("status")).toHaveText("No unsaved changes");
+    assert.equal(writes.length, 0);
+    managedState = managed;
+  });
+
+  await check("Managed replacement opens the existing authorized audio workspace without starting an upload", async () => {
+    await page.goto(origin + edit);
+    await assets.getByRole("link", { name: "Manage private audio", exact: true }).click();
+    await expect(page).toHaveURL(origin + "/artist/uploads?draft=" + mediaId);
+    await expect(page.getByRole("heading", { name: "Submit Music", exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Full recording and preview selection" })).toBeVisible();
+    assert.equal(fixture.calls.some(call => call.path === "/rest/v1/rpc/media_upload_reserve"), false);
+  });
+
   await check("Required metadata, split totals and invalid files focus the first problem without writing", async () => {
     await page.goto(origin + edit);
     await title.fill("");
@@ -217,8 +388,11 @@ try {
     await expect(rights.locator("[data-editor-invalid]")).toBeFocused();
     await rights.getByLabel("Ownership (%)").first().fill("60");
 
+    const managed = managedState;
+    managedState = null;
+    await page.reload();
     await assetInput.setInputFiles({ name: "not-a-recording.txt", mimeType: "text/plain", buffer: Buffer.from("synthetic") });
-    await expect(assets.getByText("Selected for next save: not-a-recording.txt")).toBeVisible();
+    await expect(assets.getByText("Selection needs attention: not-a-recording.txt")).toBeVisible();
     await expect(assets.getByText("File saved", { exact: true })).toHaveCount(4);
     await save.click();
     await expect(assetInput).toBeFocused();
@@ -227,7 +401,8 @@ try {
     assert.equal(writes.length, 0);
     assert.equal(fixture.calls.some(call => call.path.includes("/storage/v1/object/upload")), false);
     await assetInput.setInputFiles([]);
-    await expect(assets.getByText(/Selected for next save/)).toHaveCount(0);
+    await expect(assets.getByText(/Selected for next save|Selection needs attention/)).toHaveCount(0);
+    managedState = managed;
   });
 
   await check("Unsaved navigation can be cancelled and failed saves preserve edited controls", async () => {
@@ -298,14 +473,17 @@ try {
 
   await check("Review needs a Buyer preview, preserves returned slug navigation and does not publish", async () => {
     const preview = track.preview_file_path;
+    const managed = managedState;
+    managedState = null;
     track.preview_file_path = null;
     await page.goto(origin + edit);
-    await expect(assets.getByText("Required for review")).toBeVisible();
+    await expect(assets.getByText("Submit for review in this editor requires a separate track preview file.")).toBeVisible();
     const count = writes.length;
     await submit.click();
     await expect(page.getByTestId("track-preview-input")).toBeFocused();
     assert.equal(writes.length, count);
     track.preview_file_path = preview;
+    managedState = managed;
     await page.goto(origin + edit);
     const renamed = "Synthetic Midnight Drive Revised";
     await title.fill(renamed);

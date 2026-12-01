@@ -116,7 +116,7 @@ function OverviewPanel({ track, coreMetadataRecorded }: { track: ArtistTrackDeta
           <div className={styles.sectionHeading}><div><p className={styles.eyebrow}>Public artwork</p><h2>Cover art</h2></div></div>
           <div className={styles.coverSummary}>
             <div className={styles.coverSmall}>{track.coverArtUrl ? <Image src={track.coverArtUrl} alt="" fill sizes="120px" className={styles.coverImage} /> : <FileImage aria-hidden="true" />}</div>
-            <div><DomainStatus tone={track.assets.artworkReady ? "success" : "warning"}>{track.assets.artworkReady ? "Ready" : "Not provided"}</DomainStatus><p>{track.assets.artworkReady ? "Shown in Buyer discovery and Buyer Preview." : "Add artwork in the compatibility editor."}</p></div>
+            <div><DomainStatus tone={track.assets.artworkReady ? "success" : "warning"}>{track.assets.artworkReady ? "Ready" : "Not provided"}</DomainStatus><p>{track.assets.artworkReady ? "Shown in Buyer discovery and Buyer Preview." : "Add artwork in Edit Track."}</p></div>
           </div>
         </section>
       </div>
@@ -161,7 +161,7 @@ function LicensingPanel({ track }: { track: ArtistTrackDetailData }) {
   return (
     <section className={styles.section}>
       <div className={styles.sectionHeading}><div><p className={styles.eyebrow}>Current offers</p><h2>Licensing</h2><p>These are the active options buyers can review when the track is Discoverable.</p></div><DomainStatus tone={track.licenseOptions.length ? "success" : "warning"}>{track.licenseOptions.length ? `${track.licenseOptions.length} active` : "Not configured"}</DomainStatus></div>
-      {track.licenseOptions.length ? <div className={styles.licenseGrid}>{track.licenseOptions.map(option => <article key={option.id}><div><h3>{option.name}</h3><strong>{formatCurrency(option.price_override ?? option.base_price)}</strong></div><p>{option.terms_summary}</p><small>{option.exclusive ? "Exclusive negotiation path" : "Standard non-exclusive option"}</small></article>)}</div> : <DataState icon={FileAudio} title="No active license options" description="Configure an offer in the compatibility editor before this track can appear in Buyer discovery." />}
+      {track.licenseOptions.length ? <div className={styles.licenseGrid}>{track.licenseOptions.map(option => <article key={option.id}><div><h3>{option.name}</h3><strong>{formatCurrency(option.price_override ?? option.base_price)}</strong></div><p>{option.terms_summary}</p><small>{option.exclusive ? "Exclusive negotiation path" : "Standard non-exclusive option"}</small></article>)}</div> : <DataState icon={FileAudio} title="No active license options" description="Set license prices in Edit Track before this track can appear in Buyer discovery." />}
     </section>
   );
 }

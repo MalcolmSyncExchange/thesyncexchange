@@ -6,12 +6,16 @@ import { submissionTracker } from "@/lib/analytics/triggers";
 import { zodResolver } from "@hookform/resolvers/zod";
 import type { BaseSyntheticEvent, FormEvent, InputHTMLAttributes, ReactNode, RefObject } from "react";
 import { forwardRef, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import Link from "next/link";
+import { ArrowLeft, ArrowUpRight, AudioLines, ListMusic, Plus, Tags, UsersRound } from "lucide-react";
 import type { FieldError, FieldErrors, FieldErrorsImpl, Merge } from "react-hook-form";
-import { Controller, useFieldArray, useForm } from "react-hook-form";
+import { Controller, useFieldArray, useForm, useWatch } from "react-hook-form";
 import { useRouter } from "next/navigation";
 
+import { ArtistInfo } from "@/components/artist/artist-info";
+import { ArtistPageHeading } from "@/components/artist/artist-page-heading";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { DomainStatus } from "@/components/ui/domain-status";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -64,7 +68,16 @@ const defaultValues: TrackSubmissionValues = {
   ]
 };
 
-const submitTrackInitialState: SubmitTrackState = {
+type FormFeedback = SubmitTrackState & { focus?: "field" | "summary" };
+
+const editorSections = [
+  { id: "track-details", label: "Track Details", icon: ListMusic },
+  { id: "track-assets", label: "Audio & Artwork", icon: AudioLines },
+  { id: "track-rights", label: "Rights Holders & Splits", icon: UsersRound },
+  { id: "track-pricing", label: "License Pricing", icon: Tags },
+] as const;
+
+const submitTrackInitialState: FormFeedback = {
   success: false
 };
 
@@ -143,16 +156,21 @@ const initialSubmitDiagnostics: SubmitDiagnostics = {
 export function SubmitMusicForm({
   mode = "create",
   track,
-  submitDebugEnabled = false
+  submitDebugEnabled = false,
+  managedAudioHref,
 }: {
   mode?: "create" | "edit";
   track?: Track;
   submitDebugEnabled?: boolean;
+  managedAudioHref?: string;
 }) {
   const router = useRouter();
   const capture = useAnalytics();
   const analytics = useMemo(() => submissionTracker(capture, mode === "create" ? "submission_create" : "submission_edit"), [capture, mode]);
-  const [state, setState] = useState<SubmitTrackState>(submitTrackInitialState);
+  const [state, setState] = useState<FormFeedback>(submitTrackInitialState);
+  const editing = mode === "edit";
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const feedbackRef = useRef<HTMLDivElement | null>(null);
   const [diagnostics, setDiagnostics] = useState<SubmitDiagnostics>(initialSubmitDiagnostics);
   const [submitMode, setSubmitMode] = useState<"draft" | "publish">("draft");
   const [assetErrors, setAssetErrors] = useState<Record<string, string>>({});
@@ -168,23 +186,41 @@ export function SubmitMusicForm({
     handleSubmit,
     reset,
     setError,
-    watch,
-    formState: { errors }
+    formState: { errors, isDirty }
   } = useForm<TrackSubmissionValues>({
     resolver: zodResolver(trackSubmissionClientSchema),
     defaultValues: track ? buildInitialValues(track) : defaultValues
   });
   const { fields, append, remove } = useFieldArray({ control, name: "rightsHolders" });
-  const rightsHolders = watch("rightsHolders") as TrackSubmissionValues["rightsHolders"];
-  const splitTotal = useMemo(
-    () => rightsHolders.reduce((sum: number, holder: TrackSubmissionValues["rightsHolders"][number]) => sum + Number(holder.ownershipPercent || 0), 0),
-    [rightsHolders]
-  );
+  const rightsHolders = useWatch({ control, name: "rightsHolders" });
+  const splitTotal = rightsHolders.reduce((sum, holder) => sum + Number(holder.ownershipPercent || 0), 0);
   const rightsHolderErrors = Array.isArray(errors.rightsHolders) ? errors.rightsHolders : [];
-  const rightsHolderRootError = Array.isArray(errors.rightsHolders) ? undefined : getErrorMessage(errors.rightsHolders);
+  const rightsHolderRootError = getErrorMessage(errors.rightsHolders) ?? getErrorMessage(errors.rightsHolders?.root);
   const coverArtRequired = mode === "create" && !track?.cover_art_path && !track?.cover_art_url;
   const audioFileRequired = mode === "create" && !track?.audio_file_path && !track?.audio_file_url;
   const previewFileRequired = mode === "create" || !track?.preview_file_path;
+  const hasUnsavedChanges = !state.success && (isDirty || Object.values(assetNames).some(Boolean));
+
+  useEffect(() => {
+    if (!editing || !hasUnsavedChanges) return;
+    const warnBeforeLeaving = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", warnBeforeLeaving);
+    return () => window.removeEventListener("beforeunload", warnBeforeLeaving);
+  }, [editing, hasUnsavedChanges]);
+
+  useEffect(() => {
+    if (!editing || !state.focus) return;
+    const frame = requestAnimationFrame(() => {
+      const invalid = state.focus === "field" ? formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"], [data-editor-invalid]') : null;
+      const target = invalid ?? feedbackRef.current;
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "center" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [editing, state]);
 
   const updateDiagnostics = (lastStep: string, patch: SubmitDiagnosticsPatch = {}) => {
     if (!submitDebugEnabled) {
@@ -263,7 +299,8 @@ export function SubmitMusicForm({
     }));
     setState({
       success: false,
-      message: firstError || "Please correct the highlighted fields before publishing."
+      focus: "field",
+      message: firstError || (editing ? "Please correct the highlighted fields." : "Please correct the highlighted fields before publishing.")
     });
   };
 
@@ -343,9 +380,10 @@ export function SubmitMusicForm({
       });
       setState({
         success: false,
-        message: firstAssetError || "Please attach the required files before publishing."
+        focus: "field",
+        message: firstAssetError || (editing ? "Please attach the required files before sending the track for review." : "Please attach the required files before publishing.")
       });
-      focusFirstAssetError(nextAssetErrors, {
+      if (!editing) focusFirstAssetError(nextAssetErrors, {
         coverArt: coverArtInputRef,
         audioFile: audioInputRef,
         previewFile: previewInputRef,
@@ -377,7 +415,7 @@ export function SubmitMusicForm({
     formData.set("priceDigital", String(values.priceDigital));
     formData.set("priceBroadcast", String(values.priceBroadcast));
     formData.set("priceExclusive", String(values.priceExclusive));
-    formData.set("rightsHolders", JSON.stringify(rightsHolders));
+    formData.set("rightsHolders", JSON.stringify(values.rightsHolders));
     formData.set("saveMode", nextSubmitMode);
 
     if (values.instrumental) formData.set("instrumental", "on");
@@ -454,7 +492,7 @@ export function SubmitMusicForm({
         if (!result.success) {
           await deleteTrackAssets(uploadedAssets);
         }
-        setState(result);
+        setState(result.success ? result : { ...result, focus: result.errors ? "field" : "summary" });
         if (!result.success) capture("funnel_step_failed", { step: "submission", error_code: "save_failed", retryable: true });
       } catch (error) {
         capture("funnel_step_failed", { step: "submission", error_code: "upload_failed", retryable: true });
@@ -464,6 +502,7 @@ export function SubmitMusicForm({
         });
         setState({
           success: false,
+          focus: "summary",
           message: error instanceof Error ? error.message : "Asset upload failed."
         });
       }
@@ -478,237 +517,238 @@ export function SubmitMusicForm({
     void handleSubmit(onValidSubmit, onInvalidSubmit)(event);
   };
 
-  return (
-    <form onChangeCapture={() => analytics.start()} onSubmit={handleFormSubmit} className="space-y-6" data-testid="track-submit-form">
-      <input type="hidden" {...register("saveMode")} value={submitMode} readOnly />
+  const confirmLeave = (event: { preventDefault: () => void }) => {
+    if (hasUnsavedChanges && !window.confirm("Leave Edit Track and discard your unsaved changes?")) event.preventDefault();
+  };
 
-      {state.message ? (
-        <Banner success={state.success} message={state.message} />
-      ) : null}
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Track metadata</CardTitle>
-        </CardHeader>
-        <CardContent className="grid gap-5 md:grid-cols-2">
-          <div className="space-y-2 md:col-span-2">
-            <Label htmlFor="title">{requiredLabel("Track Title")}</Label>
-            <Input id="title" {...register("title")} data-testid="track-title-input" />
-            <HelperText text={minimumCharactersText(trackSubmissionFieldRules.title.minLength)} />
-            <FieldError message={getErrorMessage(errors.title)} />
+  const editorActions = (position: "top" | "bottom") => (
+    <div role="group" aria-label={position === "top" ? "Track editing actions" : "Finish editing"}
+      className={editing ? "flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 sm:px-5" : "flex flex-wrap gap-3"}>
+      {editing && (
+        <div className="min-w-0 flex-1 basis-52">
+          <p role={position === "top" ? "status" : undefined} className="text-sm font-semibold">
+            {isPending ? (submitMode === "draft" ? "Saving draft…" : "Submitting for review…") : hasUnsavedChanges ? "Unsaved changes" : "No unsaved changes"}
+          </p>
+          <div className="flex flex-wrap items-center gap-x-1 text-xs leading-5 text-muted-foreground">
+            {track?.status === "draft" ? "Buyer publication is a separate step." : "Saving a draft changes the track status to Draft."}
+            {position === "top" && <ArtistInfo label="About track review" compact>Submit for Review requires a Buyer preview and changes the track status to Pending review. Buyer publication is handled separately.</ArtistInfo>}
           </div>
-          <div className="space-y-2 md:col-span-2">
-            <Label htmlFor="description">{requiredLabel("Description")}</Label>
-            <Textarea id="description" {...register("description")} />
-            <HelperText text={minimumCharactersText(trackSubmissionFieldRules.description.minLength)} />
-            <FieldError message={getErrorMessage(errors.description)} />
-          </div>
-          <Field label={requiredLabel("Genre")} helperText={minimumCharactersText(trackSubmissionFieldRules.genre.minLength)} error={getErrorMessage(errors.genre)}>
-            <Input {...register("genre")} />
-          </Field>
-          <Field label={requiredLabel("Subgenre")} helperText={minimumCharactersText(trackSubmissionFieldRules.subgenre.minLength)} error={getErrorMessage(errors.subgenre)}>
-            <Input {...register("subgenre")} data-testid="track-subgenre-input" />
-          </Field>
-          <Field label={requiredLabel("Mood(s)")} helperText={minimumCharactersText(trackSubmissionFieldRules.moods.minLength)} error={getErrorMessage(errors.moods)}>
-            <Input {...register("moods")} placeholder="Driving, bright, confident" data-testid="track-moods-input" />
-          </Field>
-          <Field label={requiredLabel("BPM")} helperText={numericRangeText(trackSubmissionFieldRules.bpm.min, trackSubmissionFieldRules.bpm.max, "BPM")} error={getErrorMessage(errors.bpm)}>
-            <Input type="number" {...register("bpm", { valueAsNumber: true })} />
-          </Field>
-          <Field label={requiredLabel("Key")} helperText={minimumCharactersText(trackSubmissionFieldRules.key.minLength)} error={getErrorMessage(errors.key)}>
-            <Input {...register("key")} />
-          </Field>
-          <Field label={requiredLabel("Duration (Seconds)")} helperText={numericRangeText(trackSubmissionFieldRules.duration.min, trackSubmissionFieldRules.duration.max, "seconds")} error={getErrorMessage(errors.duration)}>
-            <Input type="number" {...register("duration", { valueAsNumber: true })} />
-          </Field>
-          <Field label={requiredLabel("Release Year")} helperText={numericRangeText(trackSubmissionFieldRules.releaseYear.min, trackSubmissionFieldRules.releaseYear.max)} error={getErrorMessage(errors.releaseYear)}>
-            <Input type="number" {...register("releaseYear", { valueAsNumber: true })} />
-          </Field>
-          <Field label={coverArtRequired ? requiredLabel("Cover Art") : optionalLabel("Cover Art")} error={assetErrors.coverArt}>
-            <Input
-              id="coverArtFile"
-              data-testid="track-cover-art-input"
-              ref={coverArtInputRef}
-              type="file"
-              accept=".jpg,.jpeg,.png,.webp"
-              onChange={(event) => {
-                setAssetNames((current) => ({ ...current, coverArt: event.target.files?.[0]?.name }));
-                setAssetErrors((current) => ({ ...current, coverArt: "" }));
-              }}
-            />
-            <HelperText text={assetNames.coverArt || assetRuleText(assetRules.coverArt)} />
-            {track?.cover_art_path || track?.cover_art_url ? <HelperText text="Current cover art is already stored." /> : null}
-          </Field>
-          <Field label={audioFileRequired ? requiredLabel("Full Audio") : optionalLabel("Full Audio")} error={assetErrors.audioFile}>
-            <Input
-              id="audioFile"
-              data-testid="track-audio-input"
-              ref={audioInputRef}
-              type="file"
-              accept=".mp3,.wav,.aiff,.flac"
-              onChange={(event) => {
-                setAssetNames((current) => ({ ...current, audioFile: event.target.files?.[0]?.name }));
-                setAssetErrors((current) => ({ ...current, audioFile: "" }));
-              }}
-            />
-            <HelperText text={assetNames.audioFile || assetRuleText(assetRules.audioFile)} />
-            {track?.audio_file_path || track?.audio_file_url ? <HelperText text="Current source audio is already stored." /> : null}
-          </Field>
-          <Field label={previewFileRequired ? requiredLabel("Preview Audio") : optionalLabel("Preview Audio")} error={assetErrors.previewFile}>
-            <Input
-              id="previewFile"
-              data-testid="track-preview-input"
-              ref={previewInputRef}
-              type="file"
-              accept=".mp3,.wav,.aiff,.flac"
-              onChange={(event) => {
-                setAssetNames((current) => ({ ...current, previewFile: event.target.files?.[0]?.name }));
-                setAssetErrors((current) => ({ ...current, previewFile: "" }));
-              }}
-            />
-            <HelperText text={assetNames.previewFile || assetRuleText(assetRules.previewFile)} />
-            {track?.preview_file_path ? <HelperText text="Current preview audio is already stored." /> : null}
-          </Field>
-          <Field label={optionalLabel("Waveform Preview")} error={assetErrors.waveformFile}>
-            <Input
-              id="waveformFile"
-              ref={waveformInputRef}
-              type="file"
-              accept=".json,.png,.jpg,.jpeg,.webp"
-              onChange={(event) => {
-                setAssetNames((current) => ({ ...current, waveformFile: event.target.files?.[0]?.name }));
-                setAssetErrors((current) => ({ ...current, waveformFile: "" }));
-              }}
-            />
-            <HelperText text={assetNames.waveformFile || assetRuleText(assetRules.waveformFile)} />
-            {track?.waveform_path || track?.waveform_preview_url ? <HelperText text="Current waveform asset is already stored." /> : null}
-          </Field>
-          <Field label={optionalLabel("Lyrics")}>
-            <Textarea {...register("lyrics")} className="min-h-[100px]" />
-          </Field>
-          <div className="grid gap-3 sm:grid-cols-3 md:col-span-2">
-            <ToggleField label={requiredLabel("Instrumental")} {...register("instrumental")} />
-            <ToggleField label={requiredLabel("Vocals")} {...register("vocals")} />
-            <ToggleField label={requiredLabel("Explicit")} {...register("explicit")} />
-            <div className="sm:col-span-3">
-              <HelperText text="Choose the metadata that describes the recording. Instrumental and vocals cannot both be selected." />
-              <FieldError
-                message={
-                  getErrorMessage(errors.instrumental) ||
-                  getErrorMessage(errors.vocals) ||
-                  getErrorMessage(errors.explicit)
-                }
-              />
-            </div>
-          </div>
-          <div className="rounded-lg border border-border bg-muted/40 p-4 text-sm text-muted-foreground md:col-span-2">
-            Cover art, preview audio, and waveform assets resolve from dedicated discovery-safe buckets. Source audio is stored privately and surfaced only through signed access for artist and admin workflows.
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Licensing and pricing</CardTitle>
-        </CardHeader>
-        <CardContent className="grid gap-5 md:grid-cols-3">
-          <Field label={requiredLabel("Digital Campaign Price")} helperText={minimumValueText(trackSubmissionFieldRules.priceDigital.min)} error={getErrorMessage(errors.priceDigital)}>
-            <Input type="number" {...register("priceDigital", { valueAsNumber: true })} />
-          </Field>
-          <Field label={requiredLabel("Broadcast Price")} helperText={minimumValueText(trackSubmissionFieldRules.priceBroadcast.min)} error={getErrorMessage(errors.priceBroadcast)}>
-            <Input type="number" {...register("priceBroadcast", { valueAsNumber: true })} />
-          </Field>
-          <Field label={requiredLabel("Exclusive Price")} helperText={minimumValueText(trackSubmissionFieldRules.priceExclusive.min)} error={getErrorMessage(errors.priceExclusive)}>
-            <Input type="number" {...register("priceExclusive", { valueAsNumber: true })} />
-          </Field>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Rights holders and splits</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-5">
-          <div className="rounded-lg border border-border bg-muted/30 p-4 text-sm">
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-muted-foreground">Current ownership total</span>
-              <span className={splitTotal === 100 ? "font-medium text-foreground" : "font-medium text-destructive"}>{splitTotal}%</span>
-            </div>
-          </div>
-          {fields.map((field, index) => (
-            <div key={field.id} className="grid gap-4 rounded-lg border border-border p-4 md:grid-cols-4">
-              <Field label={requiredLabel("Name")} helperText={minimumCharactersText(trackSubmissionFieldRules.rightsHolderName.minLength)} error={getErrorMessage(rightsHolderErrors[index]?.name)}>
-                <Input {...register(`rightsHolders.${index}.name`)} />
-              </Field>
-              <Field label={requiredLabel("Email")} error={getErrorMessage(rightsHolderErrors[index]?.email)}>
-                <Input type="email" {...register(`rightsHolders.${index}.email`)} />
-              </Field>
-              <Field label={requiredLabel("Role")} helperText={`Allowed roles: ${rightsHolderRoleValues.map((roleValue) => rightsHolderRoleLabels[roleValue]).join(", ")}.`} error={getErrorMessage(rightsHolderErrors[index]?.roleType)}>
-                <Controller
-                  control={control}
-                  name={`rightsHolders.${index}.roleType`}
-                  render={({ field: roleField }) => (
-                    <Select value={roleField.value} onValueChange={roleField.onChange}>
-                      <SelectTrigger>
-                        <SelectValue placeholder="Choose role" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {rightsHolderRoleValues.map((roleValue) => (
-                          <SelectItem key={roleValue} value={roleValue}>
-                            {rightsHolderRoleLabels[roleValue]}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  )}
-                />
-              </Field>
-              <Field label={requiredLabel("Ownership %")} helperText="Each holder must be between 0 and 100%. Total ownership must equal 100%." error={getErrorMessage(rightsHolderErrors[index]?.ownershipPercent)}>
-                <Input type="number" {...register(`rightsHolders.${index}.ownershipPercent`, { valueAsNumber: true })} />
-              </Field>
-              {fields.length > 1 ? (
-                <div className="md:col-span-4">
-                  <Button type="button" variant="outline" onClick={() => remove(index)}>
-                    Remove Holder
-                  </Button>
-                </div>
-              ) : null}
-            </div>
-          ))}
-          <FieldError message={rightsHolderRootError} />
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => append({ name: "", email: "", roleType: "writer", ownershipPercent: 0 })}
-          >
-            Add Rights Holder
-          </Button>
-        </CardContent>
-      </Card>
-
-      <div className="flex flex-wrap gap-3">
-        <Button
-          type="submit"
-          value="draft"
-          disabled={isPending}
-        >
-          {isPending && submitMode === "draft" ? "Saving..." : "Save Draft"}
+        </div>
+      )}
+      <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto">
+        <Button type="submit" size={editing ? "lg" : "default"} value="draft" disabled={isPending}
+          className={editing ? "whitespace-normal px-3 leading-tight" : undefined}>
+          {isPending && submitMode === "draft" ? "Saving…" : editing ? "Save draft" : "Save Draft"}
         </Button>
-        <Button
-          type="submit"
-          variant="outline"
-          value="publish"
-          disabled={isPending}
-          data-testid="track-publish-submit"
-          onClick={() => {
-            updateDiagnostics("button onClick", (current) => ({
-              buttonClicks: current.buttonClicks + 1
-            }));
-          }}
-        >
-          {isPending && submitMode === "publish" ? "Submitting..." : "Publish for Review"}
+        <Button type="submit" size={editing ? "lg" : "default"} value="publish" variant="outline" disabled={isPending}
+          className={editing ? "whitespace-normal px-3 leading-tight" : undefined}
+          data-testid={position === "top" || !editing ? "track-publish-submit" : undefined}
+          onClick={() => updateDiagnostics("button onClick", (current) => ({ buttonClicks: current.buttonClicks + 1 }))}>
+          {isPending && submitMode === "publish" ? "Submitting…" : editing ? "Submit for review" : "Publish for Review"}
         </Button>
       </div>
+    </div>
+  );
+
+  function selectAsset(asset: "audioFile" | "previewFile" | "coverArt" | "waveformFile", name?: string) {
+    setAssetNames(current => ({ ...current, [asset]: name }));
+    setAssetErrors(current => ({ ...current, [asset]: "" }));
+  }
+
+  const metadata = (
+    <EditorSection section={editorSections[0]} editing={editing} legacyTitle="Track metadata"
+      description="Describe the recording and the details buyers use to find it.">
+      <div className="grid gap-x-5 gap-y-4 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="sm:col-span-2 xl:col-span-4">
+          <Field id="title" label={requiredLabel("Track Title")} helperText={minimumCharactersText(trackSubmissionFieldRules.title.minLength)} error={getErrorMessage(errors.title)}>
+            {controlProps => <Input {...controlProps} {...register("title")} data-testid="track-title-input" />}
+          </Field>
+        </div>
+        <div className="sm:col-span-2 xl:col-span-4">
+          <Field id="description" label={requiredLabel("Description")} helperText={editing ? `Describe the sound, mood, or best use in at least ${trackSubmissionFieldRules.description.minLength} characters.` : minimumCharactersText(trackSubmissionFieldRules.description.minLength)} error={getErrorMessage(errors.description)}>
+            {controlProps => <Textarea {...controlProps} {...register("description")} rows={3} />}
+          </Field>
+        </div>
+        <Field id="genre" label={requiredLabel("Genre")} error={getErrorMessage(errors.genre)}>
+          {controlProps => <Input {...controlProps} {...register("genre")} />}
+        </Field>
+        <Field id="subgenre" label={requiredLabel("Subgenre")} error={getErrorMessage(errors.subgenre)}>
+          {controlProps => <Input {...controlProps} {...register("subgenre")} data-testid="track-subgenre-input" />}
+        </Field>
+        <div className="sm:col-span-2">
+          <Field id="moods" label={requiredLabel("Moods")} helperText="Separate moods with commas." error={getErrorMessage(errors.moods)}>
+            {controlProps => <Input {...controlProps} {...register("moods")} placeholder="Driving, bright, confident" data-testid="track-moods-input" />}
+          </Field>
+        </div>
+        <Field id="bpm" label={requiredLabel("Tempo (BPM)")} helperText={numericRangeText(trackSubmissionFieldRules.bpm.min, trackSubmissionFieldRules.bpm.max, "beats per minute")} error={getErrorMessage(errors.bpm)}>
+          {controlProps => <Input {...controlProps} type="number" {...register("bpm", { valueAsNumber: true })} />}
+        </Field>
+        <Field id="key" label={requiredLabel("Musical key")} error={getErrorMessage(errors.key)}>
+          {controlProps => <Input {...controlProps} {...register("key")} />}
+        </Field>
+        <Field id="duration" label={requiredLabel("Duration (seconds)")} helperText={numericRangeText(trackSubmissionFieldRules.duration.min, trackSubmissionFieldRules.duration.max, "seconds")} error={getErrorMessage(errors.duration)}>
+          {controlProps => <Input {...controlProps} type="number" {...register("duration", { valueAsNumber: true })} />}
+        </Field>
+        <Field id="releaseYear" label={requiredLabel("Release year")} helperText={numericRangeText(trackSubmissionFieldRules.releaseYear.min, trackSubmissionFieldRules.releaseYear.max)} error={getErrorMessage(errors.releaseYear)}>
+          {controlProps => <Input {...controlProps} type="number" {...register("releaseYear", { valueAsNumber: true })} />}
+        </Field>
+        <fieldset className="grid min-w-0 gap-2 sm:col-span-2 sm:grid-cols-3 xl:col-span-4">
+          <legend className="mb-2 text-sm font-medium">Recording characteristics</legend>
+          {(["instrumental", "vocals", "explicit"] as const).map(name => (
+            <ToggleField key={name} label={{ instrumental: "Instrumental", vocals: "Contains vocals", explicit: "Explicit content" }[name]}
+              aria-invalid={Boolean(errors[name])} aria-describedby="track-characteristics-help track-characteristics-error" {...register(name)} />
+          ))}
+          <p id="track-characteristics-help" className="text-xs text-muted-foreground sm:col-span-3">Choose instrumental or vocals if one applies.</p>
+          <FieldError id="track-characteristics-error" message={getErrorMessage(errors.instrumental) || getErrorMessage(errors.vocals) || getErrorMessage(errors.explicit)} />
+        </fieldset>
+        <div className="sm:col-span-2 xl:col-span-4">
+          <Field id="lyrics" label={optionalLabel("Lyrics")} error={getErrorMessage(errors.lyrics)}>
+            {controlProps => <Textarea {...controlProps} {...register("lyrics")} rows={3} />}
+          </Field>
+        </div>
+      </div>
+    </EditorSection>
+  );
+
+  const assets = (
+    <EditorSection section={editorSections[1]} editing={editing} legacyTitle="Audio and artwork"
+      description="Keep the full recording private and choose the clip and artwork buyers can see."
+      action={editing && managedAudioHref && (
+        <Button asChild variant="outline" size="lg" className="shrink-0 px-3">
+          <Link href={managedAudioHref} onNavigate={confirmLeave}>Manage private audio <ArrowUpRight aria-hidden="true" className="size-4" /></Link>
+        </Button>
+      )}>
+      <div className="grid gap-3 lg:grid-cols-2">
+        <AssetPicker id="audioFile" testId="track-audio-input" inputRef={audioInputRef} rule={assetRules.audioFile}
+          label={editing ? "Private master recording" : audioFileRequired ? requiredLabel("Full Audio") : optionalLabel("Full Audio")}
+          description="The full-quality source stays private. Buyers hear the separate preview."
+          help={editing ? "The master is the full sound recording. Access is limited to authorized workflows." : undefined}
+          stored={Boolean(track?.audio_file_path || track?.audio_file_url)} selected={assetNames.audioFile} error={assetErrors.audioFile}
+          requirement={editing && !track?.audio_file_path && !track?.audio_file_url ? "Required to save" : undefined}
+          onSelect={name => selectAsset("audioFile", name)} />
+        <AssetPicker id="previewFile" testId="track-preview-input" inputRef={previewInputRef} rule={assetRules.previewFile}
+          label={editing ? "Buyer preview audio" : previewFileRequired ? requiredLabel("Preview Audio") : optionalLabel("Preview Audio")}
+          description="The sample buyers can play in discovery and Buyer Preview."
+          help={editing ? "Choose a short excerpt that represents the track. A preview is required before you submit for review." : undefined}
+          stored={Boolean(track?.preview_file_path)} selected={assetNames.previewFile} error={assetErrors.previewFile}
+          requirement={editing && previewFileRequired ? "Required for review" : undefined}
+          onSelect={name => selectAsset("previewFile", name)} />
+        <AssetPicker id="coverArtFile" testId="track-cover-art-input" inputRef={coverArtInputRef} rule={assetRules.coverArt}
+          label={editing ? "Cover artwork" : coverArtRequired ? requiredLabel("Cover art") : optionalLabel("Cover art")}
+          description="The image shown with the track to buyers."
+          stored={Boolean(track?.cover_art_path || track?.cover_art_url)} selected={assetNames.coverArt} error={assetErrors.coverArt}
+          requirement={editing && !track?.cover_art_path && !track?.cover_art_url ? "Required to save" : undefined}
+          onSelect={name => selectAsset("coverArt", name)} />
+        <AssetPicker id="waveformFile" inputRef={waveformInputRef} rule={assetRules.waveformFile} label={editing ? "Waveform (optional)" : optionalLabel("Waveform Preview")}
+          description="A visual outline of the audio used by the preview player."
+          stored={Boolean(track?.waveform_path || track?.waveform_preview_url)} selected={assetNames.waveformFile} error={assetErrors.waveformFile}
+          onSelect={name => selectAsset("waveformFile", name)} />
+      </div>
+    </EditorSection>
+  );
+
+  const rights = (
+    <EditorSection section={editorSections[2]} editing={editing} legacyTitle="Rights holders and splits"
+      description="List each contributor or rights holder and the share you are declaring."
+      help="Publishing rights cover the underlying song. Master rights cover this recording. The entries here do not replace separate verification of either right.">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm">
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="font-medium">Declared ownership total</span>
+          {editing && <ArtistInfo label="About declared splits" compact>A split is the percentage attributed to a rights holder in this editor. The entries must total 100% before saving.</ArtistInfo>}
+        </div>
+        <DomainStatus tone={splitTotal === 100 ? "neutral" : "warning"}>{splitTotal}% of 100%</DomainStatus>
+      </div>
+      {fields.map((field, index) => {
+        const holderErrors = rightsHolderErrors[index];
+        return (
+          <fieldset key={field.id} className="grid min-w-0 gap-3 rounded-lg border border-border p-3 sm:grid-cols-2 xl:grid-cols-4">
+            <legend className="px-1 text-sm font-semibold">Rights holder {index + 1}</legend>
+            <Field id={`rightsHolders.${index}.name`} label={requiredLabel("Name")} error={getErrorMessage(holderErrors?.name)}>
+              {controlProps => <Input {...controlProps} {...register(`rightsHolders.${index}.name`)} />}
+            </Field>
+            <Field id={`rightsHolders.${index}.email`} label={requiredLabel("Email")} error={getErrorMessage(holderErrors?.email)}>
+              {controlProps => <Input {...controlProps} type="email" {...register(`rightsHolders.${index}.email`)} />}
+            </Field>
+            <Field id={`rightsHolders.${index}.roleType`} label={requiredLabel("Role")} error={getErrorMessage(holderErrors?.roleType)}>
+              {controlProps => (
+                <Controller control={control} name={`rightsHolders.${index}.roleType`} render={({ field: roleField }) => (
+                  <Select value={roleField.value} onValueChange={roleField.onChange}>
+                    <SelectTrigger {...controlProps} ref={roleField.ref} onBlur={roleField.onBlur} className="w-full min-w-0">
+                      <SelectValue placeholder="Choose role" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {rightsHolderRoleValues.map(roleValue => <SelectItem key={roleValue} value={roleValue}>{rightsHolderRoleLabels[roleValue]}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                )} />
+              )}
+            </Field>
+            <Field id={`rightsHolders.${index}.ownershipPercent`} label={requiredLabel("Ownership (%)")}
+              error={getErrorMessage(holderErrors?.ownershipPercent)}>
+              {controlProps => <Input {...controlProps} type="number" {...register(`rightsHolders.${index}.ownershipPercent`, { valueAsNumber: true })} />}
+            </Field>
+            {fields.length > 1 && (
+              <div className="sm:col-span-2 xl:col-span-4">
+                <Button type="button" variant="ghost" size="lg" className="px-2 text-muted-foreground" onClick={() => remove(index)}
+                  aria-label={`Remove rights holder ${index + 1}`}>Remove holder</Button>
+              </div>
+            )}
+          </fieldset>
+        );
+      })}
+      {rightsHolderRootError && <p tabIndex={-1} data-editor-invalid className="text-sm text-destructive">{rightsHolderRootError}</p>}
+      <Button type="button" variant="outline" size="lg" className="px-3"
+        onClick={() => append({ name: "", email: "", roleType: "writer", ownershipPercent: 0 })}>
+        <Plus aria-hidden="true" className="size-4" />Add rights holder
+      </Button>
+    </EditorSection>
+  );
+
+  const pricing = (
+    <EditorSection section={editorSections[3]} editing={editing} legacyTitle="Licensing and pricing"
+      description="Enter the price for each license type in US dollars."
+      help="Digital campaign and broadcast cover different uses. Exclusive is the price for the exclusive option. Saving these amounts does not make a track available for checkout.">
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Field id="priceDigital" label={requiredLabel("Digital campaign (USD)")} helperText={minimumValueText(trackSubmissionFieldRules.priceDigital.min)} error={getErrorMessage(errors.priceDigital)}>
+          {controlProps => <Input {...controlProps} type="number" {...register("priceDigital", { valueAsNumber: true })} />}
+        </Field>
+        <Field id="priceBroadcast" label={requiredLabel("Broadcast (USD)")} helperText={minimumValueText(trackSubmissionFieldRules.priceBroadcast.min)} error={getErrorMessage(errors.priceBroadcast)}>
+          {controlProps => <Input {...controlProps} type="number" {...register("priceBroadcast", { valueAsNumber: true })} />}
+        </Field>
+        <Field id="priceExclusive" label={requiredLabel("Exclusive (USD)")} helperText={minimumValueText(trackSubmissionFieldRules.priceExclusive.min)} error={getErrorMessage(errors.priceExclusive)}>
+          {controlProps => <Input {...controlProps} type="number" {...register("priceExclusive", { valueAsNumber: true })} />}
+        </Field>
+      </div>
+    </EditorSection>
+  );
+
+  return (
+    <form ref={formRef} onChangeCapture={() => analytics.start()} onSubmit={handleFormSubmit} className="space-y-5" data-testid="track-submit-form">
+      <input type="hidden" {...register("saveMode")} value={submitMode} readOnly />
+      {editing && track && (
+        <>
+          <div className="space-y-1 [overflow-wrap:anywhere]">
+            <Link href={`/artist/tracks/${track.slug}`} onNavigate={confirmLeave}
+              className="inline-flex min-h-11 items-center gap-2 rounded-md text-sm font-medium text-muted-foreground hover:text-foreground">
+              <ArrowLeft aria-hidden="true" className="size-4" />Back to track details
+            </Link>
+            <ArtistPageHeading title="Edit Track" description={`${track.title} · ${track.artist_name}`} />
+          </div>
+          <nav aria-label="Edit Track sections" className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+            {editorSections.map(({ id, label, icon: Icon }) => (
+              <a key={id} href={`#${id}`} className="inline-flex min-h-11 min-w-0 items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium leading-tight hover:bg-muted">
+                <Icon aria-hidden="true" className="size-4 shrink-0 text-accent" />{label}
+              </a>
+            ))}
+          </nav>
+          {editorActions("top")}
+        </>
+      )}
+      {state.message && <Banner ref={feedbackRef} success={state.success} message={state.message} />}
+      {metadata}
+      {assets}
+      {editing ? <>{rights}{pricing}</> : <>{pricing}{rights}</>}
+      {editorActions("bottom")}
       {submitDebugEnabled ? <SubmitDiagnosticPanel diagnostics={diagnostics} /> : null}
     </form>
   );
@@ -746,23 +786,88 @@ function buildInitialValues(track: Track): TrackSubmissionValues {
   };
 }
 
-function Field({
-  label,
-  error,
-  helperText,
-  children
-}: {
+function EditorSection({ section, editing, legacyTitle, description, help, action, children }: {
+  section: (typeof editorSections)[number];
+  editing: boolean;
+  legacyTitle: string;
+  description: string;
+  help?: string;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  const { id, label, icon: Icon } = section;
+  return (
+    <section id={id} aria-labelledby={id + "-heading"} tabIndex={-1}
+      className="scroll-mt-5 rounded-xl border border-border bg-card">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-4 sm:px-5">
+        <div className="flex min-w-0 items-start gap-3">
+          {editing && <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-accent/10 text-accent"><Icon aria-hidden="true" className="size-4" /></span>}
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-1">
+              <h2 id={id + "-heading"} className="text-lg font-semibold tracking-tight">{editing ? label : legacyTitle}</h2>
+              {editing && help && <ArtistInfo label={`About ${label.toLowerCase()}`} compact>{help}</ArtistInfo>}
+            </div>
+            <p className="mt-1 text-sm leading-5 text-muted-foreground">{description}</p>
+          </div>
+        </div>
+        {action}
+      </header>
+      <div className="space-y-4 px-4 py-4 sm:px-5 sm:py-5">{children}</div>
+    </section>
+  );
+}
+
+type FieldControlProps = { id: string; "aria-invalid": boolean; "aria-describedby"?: string };
+
+function Field({ id, label, error, helperText, help, children }: {
+  id: string;
   label: string;
   error?: string;
   helperText?: string;
-  children: ReactNode;
+  help?: string;
+  children: (props: FieldControlProps) => ReactNode;
+}) {
+  const description = [helperText && id + "-help", error && id + "-error"].filter(Boolean).join(" ");
+  return (
+    <div className="min-w-0 space-y-2">
+      <div className="flex flex-wrap items-center gap-x-1">
+        <Label htmlFor={id}>{label}</Label>
+        {help && <ArtistInfo label={`About ${label.toLowerCase()}`} compact>{help}</ArtistInfo>}
+      </div>
+      {children({ id, "aria-invalid": Boolean(error), "aria-describedby": description || undefined })}
+      {helperText && <p id={id + "-help"} className="text-xs leading-5 text-muted-foreground">{helperText}</p>}
+      <FieldError id={id + "-error"} message={error} />
+    </div>
+  );
+}
+
+function AssetPicker({ id, testId, label, description, help, rule, requirement, stored, selected, error, inputRef, onSelect }: {
+  id: string;
+  testId?: string;
+  label: string;
+  description: string;
+  help?: string;
+  rule: (typeof assetRules)[keyof typeof assetRules];
+  requirement?: string;
+  stored: boolean;
+  selected?: string;
+  error?: string;
+  inputRef: RefObject<HTMLInputElement | null>;
+  onSelect: (name?: string) => void;
 }) {
   return (
-    <div className="space-y-2">
-      <Label>{label}</Label>
-      {children}
-      {helperText ? <HelperText text={helperText} /> : null}
-      <FieldError message={error} />
+    <div className="min-w-0 space-y-2 rounded-lg border border-border bg-muted/20 p-3">
+      <Field id={id} label={label} help={help} helperText={`${description} ${assetRuleText(rule)}.`} error={error}>
+        {controlProps => <Input {...controlProps} data-testid={testId} ref={inputRef} type="file"
+          accept={rule.allowedExtensions.join(",")}
+          className="min-h-11 min-w-0 cursor-pointer text-sm"
+          aria-describedby={[controlProps["aria-describedby"], id + "-state"].filter(Boolean).join(" ")}
+          onChange={event => onSelect(event.target.files?.[0]?.name)} />}
+      </Field>
+      <div id={id + "-state"} className="flex flex-wrap items-center gap-2">
+        <DomainStatus tone={requirement ? "warning" : "neutral"}>{stored ? "File saved" : requirement || "No file saved"}</DomainStatus>
+        {selected && <p className="min-w-0 break-all text-xs font-medium">Selected for next save: {selected}</p>}
+      </div>
     </div>
   );
 }
@@ -780,9 +885,9 @@ const ToggleField = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputEl
   );
 });
 
-function FieldError({ message }: { message?: string }) {
+function FieldError({ id, message }: { id?: string; message?: string }) {
   if (!message) return null;
-  return <p className="text-sm text-destructive">{message}</p>;
+  return <p id={id} className="text-sm text-destructive sm:col-span-full">{message}</p>;
 }
 
 function getErrorMessage(
@@ -981,9 +1086,9 @@ function SubmitDiagnosticPanel({ diagnostics }: { diagnostics: SubmitDiagnostics
   );
 }
 
-function Banner({ success, message }: { success: boolean; message: string }) {
+const Banner = forwardRef<HTMLDivElement, { success: boolean; message: string }>(function Banner({ success, message }, ref) {
   return (
-    <div
+    <div ref={ref} tabIndex={-1} role={success ? "status" : "alert"}
       className={
         success
           ? "rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-4 text-sm text-emerald-700 dark:text-emerald-300"
@@ -993,11 +1098,7 @@ function Banner({ success, message }: { success: boolean; message: string }) {
       {message}
     </div>
   );
-}
-
-function HelperText({ text }: { text: string }) {
-  return <p className="text-sm text-muted-foreground">{text}</p>;
-}
+});
 
 function requiredLabel(label: string) {
   return `${label} *`;

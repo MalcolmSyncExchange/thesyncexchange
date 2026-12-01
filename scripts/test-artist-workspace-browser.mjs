@@ -30,6 +30,19 @@ const license = {
   lifecycle: { contractualState: "active", paymentState: "PAID", paymentHold: true, issuanceState: "issued", testOnly: true },
   buyerEmail: "PRIVATE_BUYER_CANARY",
 };
+const catalogTracks = Array.from({ length: 13 }, (_, index) => ({
+  id: `70311111-1111-4111-8111-${String(index + 1).padStart(12, "0")}`,
+  title: index === 0 ? trackTitle : `Synthetic Instrumental ${String(index + 1).padStart(2, "0")}`,
+  slug: index === 0 ? "synthetic-night-drive" : `synthetic-instrumental-${index + 1}`,
+  genre: "Ambient", subgenre: "Cinematic", status: "draft",
+  created_at: testOrder.createdAt, updated_at: testOrder.createdAt,
+}));
+const submissionDraft = { id: trackId, title: "Synthetic Demo With a Longer Working Title", file_count: 1 };
+const reviewedSubmission = { id: orderId, title: "Synthetic Submission Awaiting Review", file_count: 2, review_state: "pending" };
+const deletedSubmission = { id: catalogTracks[0].id, title: "Synthetic Recoverable Draft" };
+let catalogRead = false;
+let submissionList = [];
+let deletedList = [];
 let accounting = "populated";
 let licensing = "populated";
 let trackRead = "empty";
@@ -72,12 +85,21 @@ const fixture = await startAuthFixture({
       return json(String(req.headers.accept).includes("object") ? person : [person]);
     }
     if (route === "tracks" && req.method === "GET" && url.searchParams.get("artist_user_id") === `eq.${fixture.artist.id}`) {
+      if (catalogRead) {
+        const ids = url.searchParams.get("id");
+        return json(ids ? catalogTracks.filter(track => ids.includes(track.id)) : catalogTracks);
+      }
       if (trackRead === "failure") return json({ code: "PGRST002", message: "TRACK_PROVIDER_DETAIL_CANARY", details: null, hint: null }, 503);
       if (trackRead === "empty") return json([]);
       return json([{ id: trackId, title: trackTitle, status: "draft", rights_holders: [{
         id: "70333333-3333-4333-8333-333333333333", name: "Synthetic Holder", role_type: "writer",
         ownership_percent: 60, email: "PRIVATE_HOLDER_CANARY",
       }] }]);
+    }
+    if (route === "catalog_publication_status" && catalogRead) {
+      return json(Object.fromEntries(body.p_tracks.map(id => [id, {
+        state: "draft", visible: false, blockers: [], licenseCount: 0,
+      }])));
     }
     if (route === "rights_read" && body.p_track === trackId && body.p_admin === false) {
       return json({
@@ -292,6 +314,11 @@ try {
     const { action } = route.request().postDataJSON();
     mediaActions.push(action);
     if (action === "workspace_status") return route.fulfill(unavailable ? { status: 503, json: {} } : { json: status });
+    if (action === "list") return route.fulfill({ json: submissionList });
+    if (action === "list_deleted") return route.fulfill({ json: deletedList });
+    if (action === "restore_draft" && route.request().postDataJSON().submission === deletedSubmission.id) {
+      return route.fulfill({ json: {} });
+    }
     if (action === "create") return route.fulfill({ json: { submission_id: trackId } });
     if (action === "save_draft") return route.fulfill({ json: { draft_revision: 1 } });
     if (action === "read") return route.fulfill({ json: {
@@ -343,6 +370,176 @@ try {
     assert.deepEqual(mediaActions.filter(action => action === "create" || action === "save_draft"), ["create", "save_draft"]);
     status = { reads: false, drafts: false, uploads: false, processing: false };
   });
+  await check("My Tracks captures populated and first-use layouts with synthetic submissions", async () => {
+    submissionList = [submissionDraft, reviewedSubmission];
+    for (const [width, height] of [[1440, 1000], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      for (const scheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme: scheme });
+        for (const populated of [true, false]) {
+          catalogRead = populated;
+          await go("catalog");
+          await expect(heading(page, "Your music, organized.")).toBeVisible();
+          const submissions = page.getByRole("region", { name: "Saved music submissions" });
+          await expect(submissions.getByRole("link", { name: new RegExp(submissionDraft.title) })).toBeVisible();
+          const results = populated ? page.getByRole("table", { name: "Artist catalog" })
+            : page.getByRole("heading", { name: "Your catalog starts with one track." });
+          await expect(results).toBeVisible();
+          await page.evaluate(() => document.fonts.ready);
+          const metrics = await page.evaluate(() => ({
+            heading: Math.round(document.querySelector('[data-testid="artist-catalog"] h1').getBoundingClientRect().top),
+            submissions: Math.round(document.querySelector('[aria-label="Saved music submissions"]').getBoundingClientRect().top),
+          }));
+          const screenshot = `my-tracks-${populated ? "populated" : "empty"}-${width}-${scheme}`;
+          console.log("MY TRACKS", screenshot, JSON.stringify(metrics));
+          await page.screenshot({ path: path.join(output, screenshot + ".png") });
+          if (populated && scheme === "light") {
+            await submissions.screenshot({ path: path.join(output, `my-tracks-submissions-${width}.png`) });
+          }
+        }
+      }
+    }
+    await page.emulateMedia({ colorScheme: "light" });
+  });
+
+  await check("My Tracks keyboard order and responsive layout put track results before submissions", async () => {
+    catalogRead = true;
+    const submissions = page.getByRole("region", { name: "Saved music submissions" });
+    const catalog = page.getByTestId("artist-catalog");
+    const manage = catalog.getByRole("link", { name: "Manage metadata & publication", exact: true });
+    const add = catalog.getByRole("link", { name: "Add track", exact: true });
+    const search = catalog.getByRole("searchbox", { name: "Search your catalog" });
+    const filter = catalog.getByRole("navigation", { name: "Filter catalog by status" });
+    const pagination = catalog.getByRole("navigation", { name: "Catalog pages" });
+    const firstTrack = catalog.getByRole("link", { name: trackTitle, exact: true });
+    const draft = submissions.getByRole("link", { name: new RegExp(submissionDraft.title) });
+    const viewports = [
+      [561, "light"], [560, "light"], [600, "light"], [768, "light"], [561, "dark"],
+      [1440, "light"], [390, "light"], [320, "light"],
+    ];
+    for (const [width, scheme] of viewports) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.emulateMedia({ colorScheme: scheme });
+      await go("catalog");
+      await expect(draft).toBeVisible();
+      await expect(manage).toHaveAttribute("href", "/artist/catalog/manage");
+      await expect(add).toHaveAttribute("href", "/artist/submit");
+      await expect(firstTrack).toHaveAttribute("href", "/artist/tracks/synthetic-night-drive");
+      await expect(draft).toHaveAttribute("href", "/artist/submit?draft=" + submissionDraft.id);
+      await expect(submissions.getByRole("link", { name: new RegExp(reviewedSubmission.title) }))
+        .toHaveAttribute("href", "/artist/submit?draft=" + reviewedSubmission.id);
+      await expect(submissions.getByRole("link", { name: "All drafts" })).toHaveAttribute("href", "/artist/submit");
+      const headerTargets = await catalog.locator("header a").evaluateAll(actions => actions.map(action => {
+        const { left, top, right, bottom, height } = action.getBoundingClientRect();
+        const inset = 6;
+        const points = [[left + inset, top + inset], [right - inset, top + inset],
+          [left + inset, bottom - inset], [right - inset, bottom - inset]];
+        return {
+          label: action.textContent,
+          left: Math.round(left),
+          right: Math.round(right),
+          fullTarget: left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight && height >= 44 &&
+            points.every(([x, y]) => action.contains(document.elementFromPoint(x, y))),
+        };
+      }));
+      console.log("MY TRACKS HEADER", width, scheme, JSON.stringify(headerTargets));
+      if (width === 561) await page.screenshot({ path: path.join(output, `my-tracks-header-561-${scheme}.png`) });
+      assert.equal(headerTargets.length, 2);
+      assert.ok(headerTargets.every(target => target.fullTarget),
+        `Both header actions must be fully in view and hittable at ${width}px (${scheme})`);
+
+      const layout = await catalog.evaluate(root => {
+        const bounds = root.getBoundingClientRect();
+        const section = root.querySelector('[aria-label="Saved music submissions"]');
+        const pagination = root.querySelector('[aria-label="Catalog pages"]');
+        const heading = root.querySelector("h1");
+        const actions = [...root.querySelectorAll("header a"), ...section.querySelectorAll("a")];
+        return {
+          first: heading.getBoundingClientRect().top < pagination.getBoundingClientRect().top,
+          last: section.getBoundingClientRect().top >= pagination.getBoundingClientRect().bottom,
+          fits: document.documentElement.scrollWidth <= innerWidth + 1,
+          clippedActions: actions.filter(action => {
+            const rect = action.getBoundingClientRect();
+            return rect.left < bounds.left - 1 || rect.right > bounds.right + 1 || rect.right > innerWidth + 1;
+          }).map(action => action.textContent),
+        };
+      });
+      assert.deepEqual(layout, { first: true, last: true, fits: true, clippedActions: [] }, `Catalog layout at ${width}px`);
+      await catalog.getByRole("button", { name: "About your catalog" }).focus();
+      for (const target of [add, manage, catalog.getByRole("button", { name: "About Discoverable" }), search]) {
+        await page.keyboard.press("Tab");
+        await expect(target).toBeFocused();
+      }
+      await pagination.getByRole("link", { name: "Next" }).focus();
+      await page.keyboard.press("Tab");
+      await expect(submissions.getByRole("link", { name: "All drafts" })).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(draft).toBeFocused();
+    }
+
+    await search.fill("Synthetic");
+    await catalog.getByRole("button", { name: "Search", exact: true }).click();
+    await expect(page).toHaveURL(/query=Synthetic/);
+    await filter.getByRole("link", { name: "Draft", exact: true }).click();
+    await expect(filter.getByRole("link", { name: "Draft", exact: true })).toHaveAttribute("aria-current", "page");
+    await pagination.getByRole("link", { name: "Next" }).click();
+    await expect(page).toHaveURL(/query=Synthetic&status=draft&page=2$/);
+    await expect(catalog.getByRole("link", { name: "Synthetic Instrumental 13", exact: true })).toBeVisible();
+    await expect(draft).toBeVisible();
+  });
+
+  await check("My Tracks keeps management on first use and supports absent, active and deleted submissions", async () => {
+    submissionList = [];
+    const submissions = page.getByRole("region", { name: "Saved music submissions" });
+    const loadCatalog = async () => {
+      const listed = ["list", "list_deleted"].map(action => page.waitForResponse(response =>
+        response.url().endsWith("/api/media") && response.request().postDataJSON()?.action === action));
+      await go("catalog");
+      await Promise.all(listed);
+    };
+    await loadCatalog();
+    await expect(submissions).toHaveCount(0);
+    await expect(page.getByRole("table", { name: "Artist catalog" })).toBeVisible();
+
+    catalogRead = false;
+    await loadCatalog();
+    await expect(submissions).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Your catalog starts with one track." })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Add track", exact: true })).toHaveAttribute("href", "/artist/submit");
+    const manage = page.getByRole("link", { name: "Manage metadata & publication", exact: true });
+    await page.keyboard.press("Tab");
+    await manage.focus();
+    assert.ok(await manage.evaluate(element => element.matches(":focus-visible") && getComputedStyle(element).boxShadow !== "none"));
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(origin + "/artist/catalog/manage");
+    await expect(heading(page, "Catalog metadata & publication")).toBeVisible();
+
+    deletedList = [deletedSubmission];
+    await loadCatalog();
+    await expect(submissions.getByRole("link", { name: "All drafts" })).toBeVisible();
+    const deleted = submissions.locator("details").filter({ hasText: "Deleted drafts (1)" });
+    await deleted.locator("summary").press("Enter");
+    await expect(deleted).toHaveJSProperty("open", true);
+    const restore = deleted.getByRole("listitem").filter({ hasText: deletedSubmission.title })
+      .getByRole("button", { name: /^Restore/ });
+    await expect(restore).toBeVisible();
+    await restore.click();
+    await expect(submissions.getByRole("link", { name: new RegExp(deletedSubmission.title) }))
+      .toHaveAttribute("href", "/artist/submit?draft=" + deletedSubmission.id);
+    await submissions.getByRole("link", { name: "All drafts" }).click();
+    await expect(page).toHaveURL(origin + "/artist/submit");
+    await expect(heading(page, "Submit Music")).toBeVisible();
+
+    deletedList = [];
+    submissionList = [submissionDraft];
+    await loadCatalog();
+    await submissions.getByRole("link", { name: new RegExp(submissionDraft.title) }).click();
+    await expect(page).toHaveURL(origin + "/artist/submit?draft=" + submissionDraft.id);
+    await expect(heading(page, "Submit Music")).toBeVisible();
+    submissionList = [];
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  });
+
   await check("Contextual help supports narrow touch screens, hover, keyboard and form safety", async () => {
     const tooltip = page.getByRole("tooltip");
     const rightsTerms = [

@@ -160,18 +160,24 @@ try {
     }
     accounting = "populated";
   });
-  await check("Rights Holders links to track review without private holder contact details", async () => {
+  await check("Rights Holders separates track review from the existing Profile declarations editor", async () => {
     trackRead = "populated";
     await go("rights-holders");
     await expect(page.getByText("Synthetic Holder")).toBeVisible();
     await expect(page.getByRole("link", { name: "Review rights for " + trackTitle })).toHaveAttribute("href", "/artist/rights?track=" + trackId);
     assert.doesNotMatch(await page.content(), /PRIVATE_HOLDER_CANARY/);
+    const accountDeclarations = page.getByRole("link", { name: "Edit Account Declarations", exact: true });
+    await expect(accountDeclarations).toHaveAttribute("href", "/artist/profile#rights-declarations");
+    await accountDeclarations.click();
+    await expect(page).toHaveURL(origin + "/artist/profile#rights-declarations");
+    await expect(page.getByRole("heading", { name: "Rights declarations", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save profile changes", exact: true })).toBeVisible();
   });
   await check("Rights Holders distinguishes empty from provider failure and retries the read", async () => {
     trackRead = "empty";
     await go("rights-holders");
     await expect(page.getByText("Prepare your ownership information")).toBeVisible();
-    const overview = page.getByRole("region", { name: "Ownership Overview" });
+    const overview = page.getByRole("region", { name: "Track Declarations" });
     await expect(overviewMetric(overview, "Tracks listed")).toHaveText("0");
     await expect(page.getByRole("link", { name: "Open Rights Review" })).toHaveAttribute("href", "/artist/rights");
     await page.screenshot({ path: path.join(output, "rights-holders-empty.png") });

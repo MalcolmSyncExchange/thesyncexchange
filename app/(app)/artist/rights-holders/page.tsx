@@ -26,9 +26,14 @@ export default async function RightsHoldersPage() {
   return (
     <div className={financeStyles.page}>
       <ArtistPageHeading className={financeStyles.pageHeader} title="Rights Holders"
-        description="See declared ownership by track and open rights review for the recording and its composition."
-        info="Master rights cover the recording. Publishing rights cover the underlying composition. The two rights can belong to different people." />
-      <ArtistActivityOverview title="Ownership Overview" metrics={metrics}>
+        description="Check ownership by track and open rights review for individual recordings and compositions."
+        info="Master rights cover the recording. Publishing rights cover the underlying composition. The two rights can belong to different people."
+        action={
+          <Link className={financeStyles.outlineButton} href="/artist/profile#rights-declarations">
+            Edit Account Declarations <ArrowUpRight aria-hidden="true" />
+          </Link>
+        } />
+      <ArtistActivityOverview title="Track Declarations" metrics={metrics}>
         {!workspace ? (
           <>
             <h3>Rights holders temporarily unavailable</h3>
@@ -48,7 +53,7 @@ export default async function RightsHoldersPage() {
           <header className={financeStyles.activityHeading}>
             <div className={financeStyles.sectionHeading}>
               <div className="flex flex-wrap items-center gap-1">
-                <h2 id="rights-by-track">Declarations by Track</h2>
+                <h2 id="rights-by-track">Rights by Track</h2>
                 <ArtistInfo label="About declared splits" compact>A declared split is the ownership percentage reported for a holder. It can be incomplete and does not mean the rights have been verified or cleared for licensing.</ArtistInfo>
               </div>
               <p>Open a track to check master and publishing splits and supporting evidence.</p>

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import { countryOptions, collaboratorRoles, type ArtistAccountValues } from "@/lib/artist/account-contract";
+import { countryOptions, collaboratorRoles, type ArtistAccountValues, type ArtistDeclarations } from "@/lib/artist/account-contract";
 import notice from "@/lib/artist/onboarding-notice.json";
 
 const selectStyle = "flex h-11 w-full rounded-md border border-input bg-background px-3 text-sm";
@@ -24,13 +24,13 @@ export function ArtistIdentityFields({ values }: { values: ArtistAccountValues }
   </fieldset>;
 }
 const rightsLabels = { owner: "I own or control this right", representative: "I represent the rightsholders", shared: "Shared / multiple rightsholders", none: "I do not control this right", unknown: "Details still being established" };
-export function ArtistDeclarationFields({ values }: { values: ArtistAccountValues }) {
+export function ArtistDeclarationFields({ values, compact = false }: { values: ArtistDeclarations; compact?: boolean }) {
   const [status, setStatus] = useState(values.collaboratorStatus);
   const [people, setPeople] = useState(values.collaborators);
-  return <fieldset className="space-y-5 rounded-lg border border-border p-5">
-    <legend className="px-2 font-semibold">Rights preparation — private declarations</legend>
+  return <fieldset className={compact ? "min-w-0 space-y-3" : "space-y-5 rounded-lg border border-border p-5"}>
+    <legend className={compact ? "sr-only" : "px-2 font-semibold"}>Rights preparation — private declarations</legend>
     <p className="text-sm text-muted-foreground">Recordings and compositions have separate rights. These account-level statements prepare later review; every submitted track needs its own evidence, permissions and approval. Unknown or shared rights do not become cleared rights.</p>
-    <div className="grid gap-5 md:grid-cols-2">{[["masterRights", "Master recording rights"], ["publishingRights", "Composition / publishing rights"]].map(([key,label]) => <div className="space-y-2" key={key}><Label htmlFor={key}>{label}</Label><select className={selectStyle} id={key} name={key} defaultValue={values[key as "masterRights" | "publishingRights"]} required><option value="">Choose your current position</option>{Object.entries(rightsLabels).map(([value,text]) => <option value={value} key={value}>{text}</option>)}</select></div>)}</div>
+    <div className={compact ? "grid gap-3 md:grid-cols-2" : "grid gap-5 md:grid-cols-2"}>{[["masterRights", "Master recording rights"], ["publishingRights", "Composition / publishing rights"]].map(([key,label]) => <div className="space-y-2" key={key}><Label htmlFor={key}>{label}</Label><select className={selectStyle} id={key} name={key} defaultValue={values[key as "masterRights" | "publishingRights"]} required><option value="">Choose your current position</option>{Object.entries(rightsLabels).map(([value,text]) => <option value={value} key={value}>{text}</option>)}</select></div>)}</div>
     <div className="space-y-2"><Label htmlFor="collaboratorStatus">Contributors and collaborators</Label><select className={selectStyle} id="collaboratorStatus" name="collaboratorStatus" value={status} onChange={e => { const selected=e.target.value as typeof status;setStatus(selected);if(selected === "listed" && !people.length)setPeople([{name:"",role:"songwriter"}]); }} required><option value="unknown">Details still being confirmed</option><option value="solo">No other collaborators to declare</option><option value="listed">List known collaborators</option></select></div>
     {status === "listed" ? <div className="space-y-4">{people.map((person,index) => <div key={index} className="grid gap-3 rounded-md border p-3 sm:grid-cols-[1fr_1fr_auto]">
       <div><Label htmlFor={`person-${index}`}>Collaborator {index+1} name</Label><Input id={`person-${index}`} name="collaboratorName" minLength={2} maxLength={120} required value={person.name} onChange={e => setPeople(people.map((p,i) => i===index ? {...p,name:e.target.value} : p))} /></div>

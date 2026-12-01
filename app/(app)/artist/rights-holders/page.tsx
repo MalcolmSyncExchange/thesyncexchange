@@ -8,7 +8,7 @@ import { requireSession } from "@/services/auth/session";
 
 export default async function RightsHoldersPage() {
   const user = await requireSession("artist");
-  const workspace = await getArtistWorkspaceData(user.id).catch(() => null);
+  const workspace = await getArtistWorkspaceData(user.id, { requireSuccessfulTrackRead: true }).catch(() => null);
 
   return (
     <div className="space-y-6">
@@ -28,7 +28,7 @@ export default async function RightsHoldersPage() {
       {!workspace ? (
         <section role="status" className="space-y-2 rounded-xl border border-border bg-card p-4">
           <h2 className="font-semibold">Rights holders temporarily unavailable</h2>
-          <Link href="/artist/rights-holders" className="inline-flex min-h-11 items-center underline">Check again</Link>
+          <a href="/artist/rights-holders" className="inline-flex min-h-11 items-center underline">Check again</a>
         </section>
       ) : !workspace.tracks.length ? (
         <section className="space-y-3 rounded-xl border border-dashed border-border bg-card p-5">

@@ -103,7 +103,10 @@ const trackIndexRelations = `
   )
 `;
 
-export async function getArtistWorkspaceData(userId: string): Promise<ArtistWorkspaceData> {
+export async function getArtistWorkspaceData(
+  userId: string,
+  { requireSuccessfulTrackRead = false } = {}
+): Promise<ArtistWorkspaceData> {
   if (shouldUseDemoData()) {
     const profile = (await getDemoArtistProfile(userId)) || artistProfiles.find((item) => item.user_id === userId) || null;
     return {
@@ -113,17 +116,21 @@ export async function getArtistWorkspaceData(userId: string): Promise<ArtistWork
   }
 
   const { supabase } = await requireArtistRenderScope(userId);
-  const [{ data: profileRow }, { data: trackRows }] = await Promise.all([
+  const [{ data: profileRow }, trackResult] = await Promise.all([
     supabase.from("artist_profiles").select(artistProfileColumns).eq("user_id", userId).maybeSingle(),
     supabase.from("tracks").select(trackRelations).eq("artist_user_id", userId).order("created_at", { ascending: false })
   ]);
+
+  if (requireSuccessfulTrackRead && (trackResult.error || !Array.isArray(trackResult.data))) {
+    throw new Error("Unable to load artist tracks.");
+  }
 
   const profile = profileRow ? mapArtistProfile(profileRow) : null;
   const artistName = profile?.artist_name || "Artist";
 
   return {
     profile,
-    tracks: (trackRows || []).map((row) => mapTrack(row, artistName, false))
+    tracks: (trackResult.data || []).map((row) => mapTrack(row, artistName, false))
   };
 }
 

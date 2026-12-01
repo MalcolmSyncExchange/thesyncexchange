@@ -7,7 +7,7 @@ import { requireSession } from "@/services/auth/session";
 
 export default async function PayoutSettingsPage() {
   const user = await requireSession("artist");
-  const finance = await getArtistFinance(user.id);
+  const finance = await getArtistFinance(user.id).catch(() => null);
 
   return (
     <div className="space-y-6">
@@ -29,23 +29,30 @@ export default async function PayoutSettingsPage() {
           </div>
           <div className="space-y-2">
             <dt className="font-medium">Live Bank Payouts</dt>
-            <dd className="text-sm text-muted-foreground"><strong className="text-foreground">Unavailable.</strong> There is no payout setup action required now.</dd>
+            <dd className="text-sm text-muted-foreground"><strong className="text-foreground">Unavailable.</strong></dd>
           </div>
         </dl>
       </section>
 
       <section aria-labelledby="payout-contact" className="space-y-4 rounded-xl border border-border bg-card p-4 sm:p-6">
         <h2 id="payout-contact" className="text-lg font-semibold">Payout Contact</h2>
-        <dl className="grid gap-4 sm:grid-cols-2">
-          <div className="min-w-0 space-y-1">
-            <dt className="text-sm text-muted-foreground">Payout email</dt>
-            <dd className="break-words font-medium">{finance.payout_email || "No email on file"}</dd>
+        {finance ? (
+          <dl className="grid gap-4 sm:grid-cols-2">
+            <div className="min-w-0 space-y-1">
+              <dt className="text-sm text-muted-foreground">Payout email</dt>
+              <dd className="break-words font-medium">{finance.payout_email || "No email on file"}</dd>
+            </div>
+            <div className="min-w-0 space-y-1">
+              <dt className="text-sm text-muted-foreground">Tax or entity name</dt>
+              <dd className="break-words font-medium">{finance.legal_entity || "No name on file"}</dd>
+            </div>
+          </dl>
+        ) : (
+          <div>
+            <p role="status" className="text-sm text-muted-foreground">Payout contact details are temporarily unavailable.</p>
+            <a href="/artist/payout-settings" className="inline-flex min-h-11 items-center underline">Check again</a>
           </div>
-          <div className="min-w-0 space-y-1">
-            <dt className="text-sm text-muted-foreground">Tax or entity name</dt>
-            <dd className="break-words font-medium">{finance.legal_entity || "No name on file"}</dd>
-          </div>
-        </dl>
+        )}
       </section>
     </div>
   );

@@ -32,7 +32,9 @@ const license = {
 };
 let accounting = "populated";
 let licensing = "populated";
-let showTracks = false;
+let trackRead = "empty";
+let payoutRead = "empty";
+const payoutEmail = "synthetic-payout@fixture.invalid";
 let savedProfile;
 const presentation = { artist_name: "Synthetic Stage", bio: "A synthetic public bio for the workspace fixture.", location: "Phoenix", website: "" };
 const fixture = await startAuthFixture({
@@ -54,7 +56,9 @@ const fixture = await startAuthFixture({
       const person = { ...presentation, id: fixture.artist.id, user_id: fixture.artist.id };
       return json(String(req.headers.accept).includes("object") ? person : [person]);
     }
-    if (route === "tracks" && req.method === "GET" && showTracks && url.searchParams.has("artist_user_id")) {
+    if (route === "tracks" && req.method === "GET" && url.searchParams.get("artist_user_id") === `eq.${fixture.artist.id}`) {
+      if (trackRead === "failure") return json({ code: "PGRST002", message: "TRACK_PROVIDER_DETAIL_CANARY", details: null, hint: null }, 503);
+      if (trackRead === "empty") return json([]);
       return json([{ id: trackId, title: trackTitle, status: "draft", rights_holders: [{
         id: "70333333-3333-4333-8333-333333333333", name: "Synthetic Holder", role_type: "writer",
         ownership_percent: 60, email: "PRIVATE_HOLDER_CANARY",
@@ -72,7 +76,10 @@ const fixture = await startAuthFixture({
       return json({ role: "artist", total: licensing === "empty" ? 0 : 21,
         items: licensing === "empty" ? [] : [license], page: body.p_page, size: body.p_size });
     }
-    if (route === "get_own_artist_finance") return json([]);
+    if (route === "get_own_artist_finance") {
+      if (payoutRead === "failure") return json({ code: "57014", message: "PAYOUT_PROVIDER_DETAIL_CANARY", details: null, hint: null }, 500);
+      return json(payoutRead === "empty" ? [] : [{ payout_email: payoutEmail }]);
+    }
     return false;
   },
 });
@@ -143,11 +150,29 @@ try {
     accounting = "populated";
   });
   await check("Rights Holders links to track review without private holder contact details", async () => {
-    showTracks = true;
+    trackRead = "populated";
     await go("rights-holders");
     await expect(page.getByText("Synthetic Holder")).toBeVisible();
     await expect(page.getByRole("link", { name: "Review rights for " + trackTitle })).toHaveAttribute("href", "/artist/rights?track=" + trackId);
     assert.doesNotMatch(await page.content(), /PRIVATE_HOLDER_CANARY/);
+  });
+  await check("Rights Holders distinguishes empty from provider failure and retries the read", async () => {
+    trackRead = "empty";
+    await go("rights-holders");
+    await expect(page.getByText("Prepare your ownership information")).toBeVisible();
+
+    trackRead = "failure";
+    await go("rights-holders");
+    await expect(page.getByText("Rights holders temporarily unavailable")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText("Prepare your ownership information")).toHaveCount(0);
+    assert.doesNotMatch(await page.content(), /TRACK_PROVIDER_DETAIL_CANARY|PRIVATE_HOLDER_CANARY/);
+    await page.screenshot({ path: path.join(output, "rights-holders-provider-failure.png") });
+
+    trackRead = "populated";
+    await page.getByRole("link", { name: "Check again" }).click();
+    await expect(page.getByText("Synthetic Holder")).toBeVisible();
+    await expect(page.getByText("Rights holders temporarily unavailable")).toHaveCount(0);
+    trackRead = "empty";
   });
   await check("Licensing is list-only, paginated and distinguishes empty from unavailable", async () => {
     await go("licenses");
@@ -223,7 +248,7 @@ try {
   });
   await check("Chrome desktop and mobile screenshots, keyboard and touch information controls", async () => {
     const routes = ["dashboard", "catalog", "rights-holders", "licenses", "payout-settings", "profile", "account-security", "submit"];
-    showTracks = false;
+    trackRead = "empty";
     for (const [width, height, scheme] of [[1440, 1000, "light"], [1440, 1000, "dark"], [390, 844, "light"], [390, 844, "dark"]]) {
       await page.setViewportSize({ width, height });
       await page.emulateMedia({ colorScheme: scheme });
@@ -295,6 +320,27 @@ try {
     await expect(page.getByText("Live Bank Payouts", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Continue to Stripe" })).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Open Finances" })).toHaveAttribute("href", "/artist/earnings");
+    await expect(page.getByText("No email on file")).toBeVisible();
+    await expect(page.getByText("No name on file")).toBeVisible();
+  });
+  await check("Payout Settings keeps the page usable during a contact failure and retries the read", async () => {
+    payoutRead = "failure";
+    await go("payout-settings");
+    await expect(heading(page, "Payout Settings")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText("Payout contact details are temporarily unavailable.")).toBeVisible();
+    await expect(page.getByText("No email on file")).toHaveCount(0);
+    await expect(page.getByText("No name on file")).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Payout Availability" })).toContainText("Unavailable");
+    await expect(page.getByRole("button", { name: "Continue to Stripe" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Open Finances" })).toBeVisible();
+    assert.doesNotMatch(await page.content(), /PAYOUT_PROVIDER_DETAIL_CANARY/);
+    await page.screenshot({ path: path.join(output, "payout-settings-contact-failure.png") });
+
+    payoutRead = "populated";
+    await page.getByRole("link", { name: "Check again" }).click();
+    await expect(page.getByText(payoutEmail)).toBeVisible();
+    await expect(page.getByText("Payout contact details are temporarily unavailable.")).toHaveCount(0);
+    payoutRead = "empty";
   });
   await check("Signed-in Security stays in Artist navigation and recovery is explicit", async () => {
     await go("account-security");
@@ -305,6 +351,25 @@ try {
     await context.clearCookies();
     await go("account-security");
     await page.waitForURL(/\/login/);
+  });
+  await check("Revoked Artist sessions cannot load rights or payout data", async () => {
+    await page.goto(origin + "/login");
+    await page.locator("[name=email]").fill(fixture.artist.email);
+    await page.locator("[name=password]").fill(fixture.artist.password);
+    await page.getByTestId("login-submit").click();
+    await page.waitForURL(/\/artist\/dashboard/);
+
+    trackRead = "populated";
+    payoutRead = "populated";
+    fixture.invalidate(fixture.artist.id);
+    const priorReads = fixture.calls.filter(call => ["/rest/v1/tracks", "/rest/v1/rpc/get_own_artist_finance"].includes(call.path)).length;
+    for (const route of ["rights-holders", "payout-settings"]) {
+      await go(route);
+      await page.waitForURL(/\/login/);
+      assert.doesNotMatch(await page.content(), /Synthetic Holder|synthetic-payout@fixture.invalid/);
+    }
+    const finalReads = fixture.calls.filter(call => ["/rest/v1/tracks", "/rest/v1/rpc/get_own_artist_finance"].includes(call.path)).length;
+    assert.equal(finalReads, priorReads);
   });
   assert.deepEqual(pageErrors, []);
   console.log(`${checks} passed, 0 failed, 0 skipped`);

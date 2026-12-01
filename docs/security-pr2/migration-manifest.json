@@ -357,6 +357,10 @@
     {
       "file": "20261121020629_sec_financial_command_center_read_model.sql",
       "sha256": "2b11bc43dd145a56d10d5268674abc2ef1b01044427fba60015f0b5cad9c9d4d"
+    },
+    {
+      "file": "20261201040000_split_completed_artist_account.sql",
+      "sha256": "1f422561f5fa85c84605561134a949cc74267daf78ccaac5023dcbeb6358f221"
     }
   ],
   "storageBuckets": {

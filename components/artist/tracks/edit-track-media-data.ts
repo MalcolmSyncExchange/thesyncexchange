@@ -7,7 +7,8 @@ import { recordingProcessing } from "@/lib/media/audio-workflow.mjs";
 import { recordingSelection } from "@/lib/media/preview-selection.mjs";
 import { mediaMessage, type UploadState } from "@/lib/media/upload-contract";
 import { activeMaster, currentMedia } from "@/lib/media/upload-progress.mjs";
-import { mediaActor, mediaRpc } from "@/services/media/uploads";
+import { readEditTrackMediaSnapshot } from "@/services/media/edit-track-snapshot";
+import { readUploads } from "@/services/media/uploads";
 
 type TrackPlayer = {
   source: ArtistMediaAsset;
@@ -23,6 +24,8 @@ export type EditTrackMedia =
       kind: "managed";
       submission: string;
       savedMaster?: string;
+      savedArtwork?: string;
+      canStage: boolean;
       workingMaster?: string;
       status: string;
       problem?: string;
@@ -36,12 +39,11 @@ const uuid = z.string().uuid();
 export async function getEditTrackMedia(trackId: string): Promise<EditTrackMedia> {
   let submission: string | undefined;
   try {
-    const { client } = await mediaActor();
-    const found = await client.rpc("media_upload_find", { p_track: trackId });
-    if (found.error) return { kind: "unavailable" };
-    if (found.data === null) return { kind: "legacy" };
-    submission = uuid.parse(found.data);
-    const state = await mediaRpc<UploadState>(client, "media_upload_read", { p_submission: submission });
+    const snapshot = await readEditTrackMediaSnapshot(trackId);
+    if (snapshot.status === "unlinked") return { kind: "legacy" };
+    if (snapshot.status !== "linked") return { kind: "unavailable" };
+    submission = uuid.parse(snapshot.submission_id);
+    const state = await readUploads(submission);
     if (state.track_id !== trackId || state.submission_id !== submission) return { kind: "unavailable" };
 
     const active = activeMaster(state)?.asset;
@@ -52,6 +54,10 @@ export async function getEditTrackMedia(trackId: string): Promise<EditTrackMedia
     const detail: Extract<EditTrackMedia, { kind: "managed" }> = {
       kind: "managed",
       submission,
+      savedArtwork: snapshot.saved.artwork?.filename,
+      canStage: !snapshot.review_pending && state.review?.state !== "pending" &&
+        (snapshot.track_status === "draft" || snapshot.track_status === "approved") &&
+        source?.state === "ready" && snapshot.saved.master?.id === source.id,
       savedMaster: state.current_source?.state === "ready" && state.current_source.id !== active?.id
         ? state.current_source.filename || "Saved master recording" : undefined,
       workingMaster: active?.filename,

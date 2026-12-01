@@ -48,6 +48,18 @@ const waveform = { id: "40477777-7777-4777-8777-777777777777", kind: "waveform",
 const generated = { id: "40488888-8888-4888-8888-888888888888", kind: "buyer_preview", state: "ready", source_id: master.id,
   duration_us: 30000000, start_ms: 12000, end_ms: 42000, accepted: true };
 const derivedPath = "fixture/" + waveform.id;
+const stagedMaster = { ...master, id: "40441111-1111-4111-8111-111111111111", accepted: false, filename: "Staged midnight.wav" };
+const stagedWaveform = { ...waveform, id: "40442222-2222-4222-8222-222222222222", accepted: false, source_id: stagedMaster.id };
+const stagedClip = { ...generated, id: "40443333-3333-4333-8333-333333333333", accepted: false, source_id: stagedMaster.id };
+const stagedJob = { id: "40445555-5555-4555-8555-555555555555", state: "failed", asset_id: stagedClip.id, retryable: true, attempt: 1, max_attempts: 3 };
+const stagedDerivedPath = "fixture/" + stagedWaveform.id;
+let candidate = null;
+let candidateRevision = 3;
+let reservation;
+let simulateReserveLoss = false;
+let bytesUploaded = 0;
+const mediaWrites = [];
+
 const waveformBytes = Buffer.alloc(512 + privateSeconds * 100 * 4);
 const waveformHeader = Buffer.from(JSON.stringify({ encoding: "waveform_minmax_i16_v1", profile: "waveform-minmax-v1",
   points_per_second: 100, duration_us: master.duration_us, points: privateSeconds * 100, source_sha256: "a".repeat(64) }));
@@ -82,7 +94,7 @@ let settle;
 const fixture = await startAuthFixture({
   rawHandler(req, res, { url, service }) {
     const png = url.pathname === "/storage/v1/object/public/cover-art/" + track.cover_art_path;
-    const waveformRequest = service && url.pathname === "/storage/v1/object/authenticated/submission-derived/" + derivedPath;
+    const waveformRequest = service && [derivedPath, stagedDerivedPath].some(p => url.pathname === "/storage/v1/object/authenticated/submission-derived/" + p);
     if (req.method !== "GET" || (!png && !waveformRequest)) return false;
     const bytes = png ? art : waveformBytes;
     res.writeHead(200, { "content-type": png ? "image/png" : "application/octet-stream", "content-length": bytes.length });
@@ -109,14 +121,76 @@ const fixture = await startAuthFixture({
       return json({ [trackId]: { state: track.status === "pending_review" ? "submitted" : "draft", visible: false, blockers: [], licenseCount: 3 } });
     }
     if (op === "media_upload_find" && owner && body.p_track === trackId) return json(managedState ? mediaId : null);
+    if (op === "media_edit_track_snapshot" && owner && body.p_track === trackId) {
+      if (!managedState) return json({ status: "unlinked" });
+      const saved = { master: managedState.source, waveform: managedState.waveform, preview: managedState.preview,
+        artwork: managedState.artwork, selection: managedState.selection };
+      return json({ status: "linked", submission_id: mediaId, revision: candidateRevision, track_status: track.status,
+        review_pending: managedState.review?.state === "pending", managed: { master: true, preview: true, artwork: false }, saved, active: saved });
+    }
+    if (op === "consume_rate_limit" && service && body.p_subject === fixture.artist.id) {
+      return json([{ allowed: true, remaining: 10, retry_after_seconds: 0, reset_at: version }]);
+    }
+    if (owner && body.p_submission === mediaId) {
+      switch (op) {
+        case "media_edit_candidate_read":
+          return json({ submission_id: mediaId, revision: candidateRevision, candidates: candidate ? [candidate] : [] });
+        case "media_edit_candidate_reserve": {
+          mediaWrites.push({ op, body });
+          if (reservation?.key === body.p_key) return json(reservation.result);
+          if (candidate || body.p_revision !== candidateRevision || body.p_kind !== "source_master") return json({ code: "40001" }, 409);
+          candidate = { asset: { ...stagedMaster, state: "reserved" }, stale: false, waveform: null, previews: [], jobs: [] };
+          reservation = { key: body.p_key, result: { asset_id: stagedMaster.id, revision: ++candidateRevision,
+            expires_at: new Date(Date.now() + 60000).toISOString() } };
+          if (simulateReserveLoss) { simulateReserveLoss = false; return json({ code: "PGRST002" }, 503); }
+          return json(reservation.result);
+        }
+        case "media_edit_candidate_upload":
+          if (body.p_asset !== candidate?.asset.id) return json({ code: "42501" }, 403);
+          if (body.p_observe) {
+            if (bytesUploaded !== originalWav.length) return json({ code: "22023" }, 400);
+            candidate = { ...candidate, asset: stagedMaster, waveform: stagedWaveform };
+            candidateRevision++;
+            return json({ asset_id: stagedMaster.id, state: "uploaded" });
+          }
+          return json({ asset_id: stagedMaster.id, bucket: "submission-source",
+            path: `${fixture.artist.id}/${mediaId}/${stagedMaster.id}/original`, upsert: false,
+            expires_at: reservation.result.expires_at, maximum_bytes: originalWav.length });
+        case "media_edit_candidate_preview":
+          mediaWrites.push({ op, body });
+          if (body.p_asset !== candidate?.asset.id || body.p_revision !== candidateRevision || body.p_end - body.p_start !== 30000) {
+            return json({ code: "22023" }, 400);
+          }
+          candidate.previews = [{ ...stagedClip, start_ms: body.p_start, end_ms: body.p_end, state: "failed" }];
+          candidate.jobs = [stagedJob];
+          return json({ asset_id: stagedClip.id, revision: ++candidateRevision });
+        case "media_edit_candidate_retry":
+          mediaWrites.push({ op, body });
+          if (body.p_job !== stagedJob.id || body.p_asset !== candidate?.asset.id || body.p_revision !== candidateRevision) {
+            return json({ code: "22023" }, 400);
+          }
+          candidate.previews = candidate.previews.map(clip => ({ ...clip, state: "ready" }));
+          candidate.jobs = [{ ...stagedJob, state: "succeeded" }];
+          return json({ revision: ++candidateRevision });
+        case "media_edit_candidate_commit":
+          mediaWrites.push({ op, body });
+          if (body.p_mode !== "draft" || body.p_master !== stagedMaster.id || body.p_waveform !== stagedWaveform.id ||
+            body.p_preview !== stagedClip.id || body.p_artwork !== null || body.p_revision !== candidateRevision) return json({ code: "22023" }, 400);
+          managedState = { ...managedState, source: candidate.asset, waveform: candidate.waveform, preview: candidate.previews[0],
+            selection: { start_ms: candidate.previews[0].start_ms, end_ms: candidate.previews[0].end_ms },
+            files: [{ asset: candidate.asset, role: "master", retired: false }], derivatives: [candidate.waveform, ...candidate.previews] };
+          candidate = null;
+          return json({ track_id: trackId, revision: ++candidateRevision, mode: "draft" });
+      }
+    }
     if (op === "media_submission_status" && owner) return json({ reads: true, drafts: true, uploads: true, processing: true });
     if (op === "media_upload_read" && owner && body.p_submission === mediaId) {
       return managedReadFailure ? json({ code: "08006", message: "Synthetic read unavailable" }, 503) : json(managedState);
     }
-    if (op === "media_upload_can_play" && owner && body.p_submission === mediaId && body.p_asset === waveform.id) return json(true);
+    if (op === "media_upload_can_play" && owner && body.p_submission === mediaId && [waveform.id, stagedWaveform.id].includes(body.p_asset)) return json(true);
     if (op === "media_upload_playback_authorized" && service && body.p_actor === fixture.artist.id &&
-      body.p_submission === mediaId && body.p_asset === waveform.id) {
-      return json({ asset_id: waveform.id, bucket: "submission-derived", path: derivedPath,
+      body.p_submission === mediaId && [waveform.id, stagedWaveform.id].includes(body.p_asset)) {
+      return json({ asset_id: body.p_asset, bucket: "submission-derived", path: body.p_asset === waveform.id ? derivedPath : stagedDerivedPath,
         sha256: createHash("sha256").update(waveformBytes).digest("hex"),
         bytes: waveformBytes.length, kind: "waveform", version: "synthetic-version" });
     }
@@ -282,7 +356,8 @@ try {
     const savedPreview = assets.getByRole("link", { name: "Open saved Buyer Preview", exact: true });
     await expect(savedPreview).toHaveAttribute("href", detail + "/preview");
     await expect(assets.getByRole("link", { name: "Manage artwork", exact: true })).toHaveAttribute("href", "/artist/uploads?draft=" + mediaId);
-    await expect(assets.locator("input[type=file]")).toHaveCount(0);
+    await expect(assets.locator("input[type=file]")).toHaveCount(1);
+    await expect(assets.getByLabel("Stage replacement master")).toBeVisible();
 
     let signs = 0;
     await page.route("**/api/media/" + mediaId + "/" + master.id + "/original", route => {
@@ -504,6 +579,128 @@ try {
     await expect(holder.getByRole("combobox", { name: /Role/ })).toHaveText("Producer");
     await expect(newHolder.getByLabel("Name")).toHaveValue("Synthetic Co-writer");
     await expect(actions.getByRole("status")).toHaveText("No unsaved changes");
+  });
+
+  await check("Stages and retries a private replacement then saves only its exact ready draft package", async () => {
+    const mediaBefore = managedState;
+    const writesBefore = writes.length;
+    const draftBefore = track.description;
+    const tusOrigin = fixture.url + "/storage/v1/upload/resumable";
+    const tusLocation = tusOrigin + "/replacement";
+    const stagedSigningUrl = origin + "/api/media/" + mediaId + "/" + stagedMaster.id + "/original";
+    const stagedOriginalUrl = "https://private-media.fixture.invalid/staged.wav";
+    let stagedSigningCalls = 0;
+    await page.route(stagedSigningUrl, route => {
+      assert.equal(route.request().method(), "POST");
+      stagedSigningCalls++;
+      return route.fulfill({ json: { assetId: stagedMaster.id, url: stagedOriginalUrl, expiresAt: Date.now() + 55000 } });
+    });
+    await page.route(stagedOriginalUrl, route => route.fulfill({ body: originalWav, contentType: "audio/wav",
+      headers: { "access-control-allow-origin": origin } }));
+    const cors = {
+      "access-control-allow-origin": origin, "access-control-allow-methods": "POST, PATCH, HEAD, OPTIONS",
+      "access-control-allow-headers": "authorization,tus-resumable,x-upsert,upload-length,upload-metadata,upload-offset,content-type",
+      "access-control-expose-headers": "location,upload-offset,upload-length",
+    };
+    const tusRoute = url => url.href === tusOrigin || url.href === tusLocation;
+    await page.route(tusRoute, route => {
+      const request = route.request();
+      if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+      assert.match(request.headers().authorization, /^Bearer /);
+      assert.equal(request.headers()["x-upsert"], "false");
+      if (request.method() === "POST") {
+        assert.equal(request.url(), tusOrigin);
+        assert.equal(Number(request.headers()["upload-length"]), originalWav.length);
+        return route.fulfill({ status: 201, headers: { ...cors, location: tusLocation } });
+      }
+      if (request.method() === "PATCH") {
+        assert.equal(request.url(), tusLocation);
+        assert.equal(Number(request.headers()["upload-offset"]), bytesUploaded);
+        bytesUploaded += request.postDataBuffer().length;
+        return route.fulfill({ status: 204, headers: { ...cors, "upload-offset": String(bytesUploaded) } });
+      }
+      assert.equal(request.method(), "HEAD");
+      return route.fulfill({ status: 200, headers: { ...cors,
+        "upload-offset": String(bytesUploaded), "upload-length": String(originalWav.length) } });
+    });
+    try {
+      await page.goto(origin + edit + "?fixture=stage");
+      const staged = page.getByRole("region", { name: "Staged media", exact: true });
+      const description = page.getByLabel("Description");
+      const unsaved = "Unsaved details must survive the separate staged media draft save.";
+      await description.fill(unsaved);
+      simulateReserveLoss = true;
+      await staged.getByLabel("Stage replacement master").setInputFiles({ name: stagedMaster.filename, mimeType: "audio/wav", buffer: originalWav });
+      const confirm = staged.getByRole("button", { name: "Retry last request" });
+      await expect(confirm).toBeEnabled();
+      await expect(save).toBeDisabled();
+      await confirm.click();
+      await expect(staged.getByRole("img", { name: "Full recording waveform" })).toBeVisible();
+      assert.equal(bytesUploaded, originalWav.length);
+      assert.equal(mediaWrites[0].body.p_key, mediaWrites[1].body.p_key);
+      assert.equal(mediaWrites[0].body.p_revision, mediaWrites[1].body.p_revision);
+      await expect(assets.getByText(/Working master: Synthetic Midnight Drive master/)).toBeVisible();
+      assert.equal(managedState.source.id, master.id);
+
+      const region = staged.getByRole("slider", { name: "Preview region start", exact: true });
+      await region.press("Shift+ArrowRight");
+      await expect(staged.getByText(/Selected region · 0:01.000 to 0:31.000/)).toBeVisible();
+      const audition = staged.getByRole("button", { name: "Play staged region", exact: true });
+      await audition.focus();
+      assert.equal(stagedSigningCalls, 0);
+      await audition.press("Enter");
+      const pause = staged.getByRole("button", { name: "Pause staged region", exact: true });
+      await expect(pause).toBeVisible();
+      await expect.poll(() => staged.locator("audio").evaluate(audio => audio.currentTime)).toBeGreaterThan(1);
+      await expect(staged.locator("audio")).toHaveAttribute("src", stagedOriginalUrl);
+      await pause.press("Enter");
+      assert.equal(stagedSigningCalls, 1);
+
+      const mediaSave = staged.getByRole("button", { name: "Save media draft", exact: true });
+      await expect(mediaSave).toBeDisabled();
+      await staged.getByRole("button", { name: "Generate preview", exact: true }).click();
+      const previewRetry = staged.getByRole("button", { name: "Retry preview processing" });
+      await expect(previewRetry).toBeEnabled();
+      await previewRetry.click();
+      await expect(staged.getByRole("button", { name: "Play generated clip" })).toBeVisible();
+      await expect(mediaSave).toBeEnabled();
+      await expect(submit).toBeDisabled();
+      assert.equal(writes.length, writesBefore);
+      assert.equal(track.description, draftBefore);
+      for (const [width, height, scheme] of [[1440, 1000, "light"], [390, 844, "dark"]]) {
+        await page.setViewportSize({ width, height });
+        await page.emulateMedia({ colorScheme: scheme });
+        await staged.evaluate(panel => panel.scrollIntoView({ block: "start" }));
+        await page.screenshot({ path: path.join(output, `staged-media-ready-${width}-${scheme}.png`) });
+        await mediaSave.evaluate(button => button.scrollIntoView({ block: "center" }));
+        await page.screenshot({ path: path.join(output, `staged-media-save-${width}-${scheme}.png`) });
+        for (const locator of [staged, mediaSave]) {
+          assert.ok(await locator.evaluate(element => {
+            const { left, right } = element.getBoundingClientRect();
+            return left >= 0 && right <= document.documentElement.clientWidth;
+          }));
+        }
+      }
+      await mediaSave.click();
+      await expect(staged.getByText(/Media draft saved/)).toBeVisible();
+      await expect(save).toBeEnabled();
+      await expect(description).toHaveValue(unsaved);
+      await expect(assets.getByText(/Working master: Staged midnight/)).toBeVisible();
+      assert.equal(managedState.current_source.id, master.id);
+      assert.equal(managedState.source.id, stagedMaster.id);
+      assert.equal(writes.length, writesBefore);
+      assert.equal(track.description, draftBefore);
+      assert.equal(mediaWrites.filter(call => call.op === "media_edit_candidate_commit").length, 1);
+      await description.fill(draftBefore);
+    } finally {
+      managedState = mediaBefore;
+      candidate = null;
+      await page.unroute(tusRoute);
+      await page.unroute(stagedSigningUrl);
+      await page.unroute(stagedOriginalUrl);
+      await page.emulateMedia({ colorScheme: "light" });
+      await page.setViewportSize({ width: 390, height: 844 });
+    }
   });
 
   await check("Managed review actions explain a missing saved Buyer clip and hand off by keyboard", async () => {

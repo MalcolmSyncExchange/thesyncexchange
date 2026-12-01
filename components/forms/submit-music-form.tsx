@@ -178,6 +178,7 @@ export function SubmitMusicForm({
   const [submitMode, setSubmitMode] = useState<"draft" | "publish">("draft");
   const [assetErrors, setAssetErrors] = useState<Record<string, string>>({});
   const [assetNames, setAssetNames] = useState<{ coverArt?: string; audioFile?: string; previewFile?: string; waveformFile?: string }>({});
+  const [hasStagedMedia, setHasStagedMedia] = useState(false);
   const [artworkFile, setArtworkFile] = useState<File | null>(null);
   const [isPending, startTransition] = useTransition();
   const coverArtInputRef = useRef<HTMLInputElement | null>(null);
@@ -525,6 +526,10 @@ export function SubmitMusicForm({
     updateDiagnostics("form onSubmit", (current) => ({
       nativeSubmits: current.nativeSubmits + 1
     }));
+    if (hasStagedMedia) {
+      event.preventDefault();
+      return;
+    }
     void handleSubmit(onValidSubmit, onInvalidSubmit)(event);
   };
 
@@ -547,19 +552,26 @@ export function SubmitMusicForm({
         </div>
       )}
       <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto">
-        <Button type="submit" size={editing ? "lg" : "default"} value="draft" disabled={isPending}
+        <Button type="submit" size={editing ? "lg" : "default"} value="draft" disabled={isPending || hasStagedMedia}
+          aria-describedby={hasStagedMedia ? `edit-staged-media-${position}` : undefined}
           className={editing ? "whitespace-normal px-3 leading-tight" : undefined}>
           {isPending && submitMode === "draft" ? "Saving…" : editing ? "Save draft" : "Save Draft"}
         </Button>
-        <Button type="submit" size={editing ? "lg" : "default"} value="publish" variant="outline" disabled={isPending || reviewNeedsSavedClip}
-          aria-describedby={reviewNeedsSavedClip ? `edit-review-availability-${position}` : undefined}
+        <Button type="submit" size={editing ? "lg" : "default"} value="publish" variant="outline" disabled={isPending || hasStagedMedia || reviewNeedsSavedClip}
+          aria-describedby={hasStagedMedia ? `edit-staged-media-${position}` : reviewNeedsSavedClip ? `edit-review-availability-${position}` : undefined}
           className={editing ? "whitespace-normal px-3 leading-tight" : undefined}
           data-testid={position === "top" || !editing ? "track-publish-submit" : undefined}
           onClick={() => updateDiagnostics("button onClick", (current) => ({ buttonClicks: current.buttonClicks + 1 }))}>
           {isPending && submitMode === "publish" ? "Submitting…" : editing ? "Submit for review" : "Publish for Review"}
         </Button>
       </div>
-      {reviewNeedsSavedClip && (
+      {hasStagedMedia && (
+        <div className="flex basis-full flex-wrap items-center gap-x-3 border-t border-border pt-2 text-sm text-muted-foreground">
+          <p id={`edit-staged-media-${position}`}>Save or discard the staged media before saving track details or submitting for review.</p>
+          <a href="#staged-media" className="inline-flex min-h-11 items-center font-medium text-foreground underline underline-offset-4">Open staged media</a>
+        </div>
+      )}
+      {reviewNeedsSavedClip && !hasStagedMedia && (
         <div className="flex basis-full flex-wrap items-center gap-x-3 border-t border-border pt-2 text-sm text-muted-foreground">
           <p id={`edit-review-availability-${position}`}>Edit Track needs a saved Buyer clip before you can submit for review here.</p>
           {audioWorkspaceHref ? (
@@ -676,6 +688,7 @@ export function SubmitMusicForm({
       {editing && track && editMedia ? (
         <EditTrackAudio media={editMedia} legacyMaster={Boolean(track.audio_file_path)} savedBuyerClip={Boolean(track.preview_file_path)}
           buyerPreviewHref={`/artist/tracks/${track.slug}/preview`} workspace={audioWorkspaceHref} onNavigate={confirmLeave}
+          hasUnsavedDetails={hasUnsavedChanges} onStagedChange={setHasStagedMedia}
           artwork={<>
             <ArtworkPreview saved={track.cover_art_url} file={artworkFile} />
             {editMedia.kind === "legacy" && artworkPicker}

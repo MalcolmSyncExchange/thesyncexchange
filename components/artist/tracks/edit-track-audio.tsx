@@ -5,6 +5,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { ArtistInfo } from "@/components/artist/artist-info";
+import { EditTrackStagedMedia } from "./edit-track-staged-media";
 import type { EditTrackMedia } from "./edit-track-media-data";
 import { RecordingPlayer } from "@/components/audio/recording-player";
 import { ValidatedWaveform } from "@/components/audio/validated-waveform";
@@ -17,6 +18,8 @@ type Props = {
   savedBuyerClip: boolean;
   buyerPreviewHref: string;
   workspace?: string;
+  hasUnsavedDetails: boolean;
+  onStagedChange: (value: boolean) => void;
   artwork: ReactNode;
   legacyMasterPicker?: ReactNode;
   legacyOptions?: ReactNode;
@@ -33,7 +36,7 @@ function regionTime(ms: number) {
   return `${Math.floor(ms / 60_000)}:${((ms % 60_000) / 1_000).toFixed(3).padStart(6, "0")}`;
 }
 
-export function EditTrackAudio({ media, legacyMaster, savedBuyerClip, buyerPreviewHref, workspace, artwork, legacyMasterPicker, legacyOptions, onNavigate }: Props) {
+export function EditTrackAudio({ media, legacyMaster, savedBuyerClip, buyerPreviewHref, workspace, hasUnsavedDetails, onStagedChange, artwork, legacyMasterPicker, legacyOptions, onNavigate }: Props) {
   const player = media.kind === "managed" ? media.player : undefined;
 
   return (
@@ -97,7 +100,8 @@ export function EditTrackAudio({ media, legacyMaster, savedBuyerClip, buyerPrevi
             <p className="text-sm leading-5 text-muted-foreground">
               {media.kind === "managed" && media.review === "pending"
                 ? "Replacement and preview changes are locked during audio review."
-                : "Staged replacement is unavailable in Edit Track. Open the audio workspace to check processing, recovery and available media actions."}
+                : media.kind === "managed" ? "Use Staged media below for a replacement draft, or open the audio workspace for the saved package."
+                : "Open the audio workspace to check the saved package and available actions."}
             </p>
           )}
         </section>
@@ -137,6 +141,8 @@ export function EditTrackAudio({ media, legacyMaster, savedBuyerClip, buyerPrevi
             <p className="text-sm text-muted-foreground">This track has no saved Buyer Preview.</p>
           )}
         </section>
+        {media.kind === "managed" && <EditTrackStagedMedia key={media.submission} submission={media.submission}
+          eligible={media.canStage} hasUnsavedDetails={hasUnsavedDetails} onStagedChange={onStagedChange} />}
         {legacyOptions && (
           <details className="rounded-xl border border-border p-4">
             <summary className="min-h-8 cursor-pointer font-semibold">Track-file uploads</summary>
@@ -151,6 +157,8 @@ export function EditTrackAudio({ media, legacyMaster, savedBuyerClip, buyerPrevi
           <h3 id="edit-cover-artwork" className="font-semibold">Cover artwork</h3>
         </div>
         {artwork}
+        {media.kind === "managed" && media.savedArtwork &&
+          <p className="break-words text-xs text-muted-foreground">Saved managed artwork: {media.savedArtwork}</p>}
         {workspace && (
           <div className="space-y-2">
             <p className="text-sm text-muted-foreground">

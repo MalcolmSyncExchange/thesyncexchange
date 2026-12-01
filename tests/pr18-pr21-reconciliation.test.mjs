@@ -73,7 +73,9 @@ test('PR21 reconciliation remains intact with the additive purchase foundation a
     '20261119064613_continuous_audio_health.sql',
     '20261119193818_submission_workflow_repair.sql',
     '20261119213500_digitalocean_35usd_allowance.sql','20261119222415_upload_first_optional_tempo.sql','20261120043522_personal_artist_mood_library.sql','20261120055242_automatic_public_preview_submission.sql','20261120185517_guided_rights_submission_confirmation.sql','20261121020629_sec_financial_command_center_read_model.sql',
-    '20261201040000_split_completed_artist_account.sql'
+    '20261201040000_split_completed_artist_account.sql',
+    '20261201050000_artist_edit_media_snapshot.sql',
+    '20261201060000_artist_edit_media_candidates.sql'
   ]);
 });
 

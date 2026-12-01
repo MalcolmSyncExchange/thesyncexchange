@@ -3,6 +3,7 @@ import Link from "next/link";
 
 import { ArtistActivityOverview } from "@/components/artist/artist-activity-overview";
 import styles from "@/components/artist/artist-activity.module.css";
+import { ArtistInfo } from "@/components/artist/artist-info";
 import { ArtistPageHeading } from "@/components/artist/artist-page-heading";
 import financeStyles from "@/components/finance/artist-finances.module.css";
 import { formatEnumLabel } from "@/lib/utils";
@@ -17,8 +18,8 @@ export default async function RightsHoldersPage() {
   const metrics = workspace ? [
     { label: "Tracks listed", value: tracks.length },
     ...(tracks.length ? [
-      { label: "With declarations", value: withDeclarations },
-      { label: "Without declarations", value: tracks.length - withDeclarations },
+      { label: "With declarations", value: withDeclarations, help: "Listed tracks with at least one declared rights-holder entry. A declaration can be incomplete or unverified." },
+      { label: "Without declarations", value: tracks.length - withDeclarations, help: "Listed tracks with zero declared rights-holder entries. A track can have rights holders even when no one has been listed yet." },
     ] : []),
   ] : undefined;
 
@@ -26,7 +27,7 @@ export default async function RightsHoldersPage() {
     <div className={financeStyles.page}>
       <ArtistPageHeading className={financeStyles.pageHeader} title="Rights Holders"
         description="See declared ownership by track and open rights review for the recording and its composition."
-        info="Master rights cover the recording. Publishing rights cover the underlying composition. A declared split does not establish verification or licensing clearance." />
+        info="Master rights cover the recording. Publishing rights cover the underlying composition. The two rights can belong to different people." />
       <ArtistActivityOverview title="Ownership Overview" metrics={metrics}>
         {!workspace ? (
           <>
@@ -46,7 +47,10 @@ export default async function RightsHoldersPage() {
         <section className={financeStyles.activity} aria-labelledby="rights-by-track">
           <header className={financeStyles.activityHeading}>
             <div className={financeStyles.sectionHeading}>
-              <h2 id="rights-by-track">Declarations by Track</h2>
+              <div className="flex flex-wrap items-center gap-1">
+                <h2 id="rights-by-track">Declarations by Track</h2>
+                <ArtistInfo label="About declared splits" compact>A declared split is the ownership percentage reported for a holder. It can be incomplete and does not mean the rights have been verified or cleared for licensing.</ArtistInfo>
+              </div>
               <p>Open a track to check master and publishing splits and supporting evidence.</p>
             </div>
           </header>

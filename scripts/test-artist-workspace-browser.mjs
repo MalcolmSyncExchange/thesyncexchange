@@ -27,7 +27,7 @@ const testOrder = {
 const license = {
   orderId, title: trackTitle, licenseName: "Digital synchronization", use: "Web campaign", territory: "Worldwide",
   amountCents: 5000, currency: "USD", createdAt: testOrder.createdAt, agreementNumber: "TEST-0001",
-  lifecycle: { contractualState: "active", paymentState: "PAID", paymentHold: false, issuanceState: "issued", testOnly: true },
+  lifecycle: { contractualState: "active", paymentState: "PAID", paymentHold: true, issuanceState: "issued", testOnly: true },
   buyerEmail: "PRIVATE_BUYER_CANARY",
 };
 let accounting = "populated";
@@ -96,7 +96,7 @@ const env = {
 };
 const heading = (page, name) => page.getByRole("heading", { level: 1, name, exact: true });
 const next = "node_modules/next/dist/bin/next";
-const overviewMetric = (section, label) => section.getByText(label, { exact: true }).locator("xpath=following-sibling::dd[1]");
+const overviewMetric = (section, label) => section.getByText(label, { exact: true }).locator("xpath=ancestor-or-self::dt[1]/following-sibling::dd[1]");
 async function keyboardActivate(page, link) {
   await page.keyboard.press("Tab");
   await link.focus();
@@ -284,6 +284,110 @@ try {
     assert.deepEqual(mediaActions.filter(action => action === "create" || action === "save_draft"), ["create", "save_draft"]);
     status = { reads: false, drafts: false, uploads: false, processing: false };
   });
+  await check("Contextual help supports narrow touch screens, hover, keyboard and form safety", async () => {
+    const tooltip = page.getByRole("tooltip");
+    const rightsTerms = [
+      ["About With declarations", /at least one.*incomplete or unverified/, "with-declarations"],
+      ["About Without declarations", /zero declared rights-holder entries/, "without-declarations"],
+    ];
+    const pages = [
+      ["dashboard", ["About Live tracks", "About recorded earnings", "About your net earnings"]],
+      ["catalog?status=discoverable", ["About Discoverable"]],
+      ["licenses", ["About On this page", "About order amount", "About contract", "About payment hold", "About agreement"]],
+      ["earnings", ["About recorded earnings", "About unposted allocations", "About paid to you", "About recorded payouts"]],
+      ["payout-settings", ["About transfer setup", "About sandbox bank payouts", "About live bank payouts"]],
+      ["submit", ["About the master recording"]],
+      ["profile", ["About rights declarations"]],
+      ["account-security", ["About authenticator verification"]],
+    ];
+
+    async function expectVisibleTipInViewport(control) {
+      await expect(control).toHaveAttribute("type", "button");
+      await expect(control).toHaveAttribute("aria-expanded", "true");
+      const id = await control.getAttribute("aria-describedby");
+      assert.ok(id);
+      await expect(tooltip).toHaveAttribute("id", id);
+      const inViewport = await tooltip.evaluate(element => {
+        const { left, top, right, bottom } = element.getBoundingClientRect();
+        const corners = [[left + 4, top + 4], [right - 4, top + 4], [left + 4, bottom - 4], [right - 4, bottom - 4]];
+        return left >= 0 && top >= 0 && right <= document.documentElement.clientWidth + 1 &&
+          bottom <= document.documentElement.clientHeight + 1 &&
+          corners.every(([x, y]) => element.contains(document.elementFromPoint(x, y)));
+      });
+      assert.ok(inViewport, "Tooltip should be visible and inside the viewport: " + await control.getAttribute("aria-label"));
+    }
+
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    trackRead = "populated";
+    await go("rights-holders");
+    const withDeclarations = page.getByRole("button", { name: rightsTerms[0][0], exact: true });
+    await withDeclarations.hover();
+    await expect(tooltip).toContainText(rightsTerms[0][1]);
+    await expectVisibleTipInViewport(withDeclarations);
+    const hoverBox = await tooltip.boundingBox();
+    assert.ok(hoverBox);
+    await page.mouse.move(hoverBox.x + hoverBox.width / 2, hoverBox.y + 6);
+    await expect(tooltip).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(tooltip).toBeHidden();
+    await page.mouse.move(1, 1);
+    await page.keyboard.press("Tab");
+    await withDeclarations.focus();
+    await expect(withDeclarations).toBeFocused();
+    await expectVisibleTipInViewport(withDeclarations);
+    await page.keyboard.press("Escape");
+    await expect(tooltip).toBeHidden();
+    await expect(withDeclarations).toBeFocused();
+
+    for (const [width, height, scheme] of [[320, 568, "light"], [320, 568, "dark"], [390, 844, "light"], [390, 844, "dark"]]) {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme: scheme });
+      trackRead = "populated";
+      await go("rights-holders");
+      for (const [label, copy, filename] of rightsTerms) {
+        const control = page.getByRole("button", { name: label, exact: true });
+        assert.ok(await control.evaluate(button => {
+          const label = button.closest("dt").firstElementChild.getBoundingClientRect();
+          const icon = button.getBoundingClientRect();
+          return icon.left >= label.right && icon.left - label.right <= 6 &&
+            icon.top < label.bottom && icon.bottom > label.top;
+        }), "The declaration help control should sit alongside its label");
+        await control.tap();
+        await expect(tooltip).toContainText(copy);
+        await expectVisibleTipInViewport(control);
+        await page.screenshot({ path: path.join(output, `rights-help-${filename}-${width}-${scheme}.png`) });
+        await control.tap();
+        await expect(tooltip).toBeHidden();
+      }
+      for (const [route, labels] of pages) {
+        trackRead = route === "dashboard" ? "populated" : "empty";
+        await go(route);
+        for (const label of labels) {
+          const control = page.getByRole("button", { name: label, exact: true });
+          await control.tap();
+          await expectVisibleTipInViewport(control);
+          await page.keyboard.press("Escape");
+          await expect(tooltip).toBeHidden();
+        }
+      }
+    }
+    await go("profile");
+    const profileForm = page.locator("form").filter({ has: page.getByRole("button", { name: "Save profile changes" }) });
+    await profileForm.evaluate(form => {
+      form.addEventListener("submit", event => {
+        event.preventDefault();
+        form.dataset.helpSubmit = "true";
+      });
+    });
+    const declarationHelp = profileForm.getByRole("button", { name: "About rights declarations" });
+    await declarationHelp.press("Enter");
+    await expectVisibleTipInViewport(declarationHelp);
+    await expect(profileForm).not.toHaveAttribute("data-help-submit", "true");
+    assert.equal(savedProfile, undefined);
+    await page.keyboard.press("Escape");
+    await expect(tooltip).toBeHidden();
+  });
+
   await check("Chrome desktop and mobile screenshots, keyboard and touch information controls", async () => {
     const routes = ["dashboard", "catalog", "rights-holders", "licenses", "earnings", "payout-settings", "profile", "account-security", "submit"];
     for (const [width, height, scheme] of [[1440, 1000, "light"], [1440, 1000, "dark"], [390, 844, "light"], [390, 844, "dark"]]) {

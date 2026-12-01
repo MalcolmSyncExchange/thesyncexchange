@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { ArtistActivityOverview } from "@/components/artist/artist-activity-overview";
 import styles from "@/components/artist/artist-activity.module.css";
+import { ArtistInfo } from "@/components/artist/artist-info";
 import { ArtistPageHeading } from "@/components/artist/artist-page-heading";
 import financeStyles from "@/components/finance/artist-finances.module.css";
 import { formatCurrency, formatEnumLabel } from "@/lib/utils";
@@ -44,18 +45,19 @@ export default async function LicensesPage({ searchParams }: { searchParams: Pro
   const response = await performLicensingRequest({ action: "list", page, size: pageSize }).catch(() => null);
   const result = artistLicenses.safeParse(response);
   const records = result.success ? result.data : null;
+  const firstPaymentHold = records?.items.findIndex(record => record.lifecycle.paymentHold);
   const pageCount = Math.min(maxPage, Math.ceil((records?.total ?? 0) / pageSize));
 
   const metrics = records ? [
     { label: "License records", value: records.total },
-    ...(records.total ? [{ label: "On this page", value: records.items.length }] : []),
+    ...(records.total ? [{ label: "On this page", value: records.items.length, help: "This counts the records shown on the current page. License records is the total across all pages for your music." }] : []),
   ] : undefined;
 
   return (
     <div className={financeStyles.page}>
       <ArtistPageHeading className={financeStyles.pageHeader} title="Licensing Activity"
         description="Track orders for your music and see where each contract, payment, and agreement stands."
-        info="The order amount is the recorded license price. Your share of licensing earnings is reported separately in Finances." />
+        info="This lists license records tied to your music, including test records. Test records do not grant commercial rights." />
 
       <ArtistActivityOverview title="Licensing Overview" metrics={metrics}>
         {!records ? (
@@ -85,7 +87,7 @@ export default async function LicensesPage({ searchParams }: { searchParams: Pro
             </div>
           </header>
           <ul className={styles.recordList} role="list">
-            {records.items.map(record => (
+            {records.items.map((record, index) => (
               <li className={styles.record} key={record.orderId}>
                 <div className={styles.identity}>
                   <span className={financeStyles.trackIcon}><FileText aria-hidden="true" /></span>
@@ -103,17 +105,19 @@ export default async function LicensesPage({ searchParams }: { searchParams: Pro
                   <div><dt>Territory</dt><dd>{record.territory || "Pending"}</dd></div>
                 </dl>
                 <dl className={styles.fields}>
-                  <div><dt>Order amount</dt><dd className={styles.amount}>{formatCurrency(record.amountCents / 100, record.currency)}</dd></div>
+                  <div><dt>Order amount{index === 0 && <> <ArtistInfo label="About order amount" compact>The price recorded for the whole order. Your own share is reported separately under Finances. The order amount does not show what was paid to you.</ArtistInfo></>}</dt><dd className={styles.amount}>{formatCurrency(record.amountCents / 100, record.currency)}</dd></div>
                 </dl>
                 <div>
                   <dl className={styles.fields}>
-                    <div><dt>Contract</dt><dd className={styles.contract}>{formatEnumLabel(record.lifecycle.contractualState)}</dd></div>
+                    <div><dt>Contract{index === 0 && <> <ArtistInfo label="About contract" compact>The state of the license itself, such as active, expired, or revoked. Payment and agreement status are tracked separately.</ArtistInfo></>}</dt><dd className={styles.contract}>{formatEnumLabel(record.lifecycle.contractualState)}</dd></div>
                     <div className="grid grid-cols-2 gap-2">
                       <div><dt>Payment</dt><dd>{formatEnumLabel(record.lifecycle.paymentState.toLowerCase()) || "Unavailable"}</dd></div>
-                      <div><dt>Agreement</dt><dd>{formatEnumLabel(record.lifecycle.issuanceState)}</dd></div>
+                      <div><dt>Agreement{index === 0 && <> <ArtistInfo label="About agreement" compact>Whether the license agreement has been issued, is pending, or failed to issue. This is separate from payment and contract status.</ArtistInfo></>}</dt><dd>{formatEnumLabel(record.lifecycle.issuanceState)}</dd></div>
                     </div>
                   </dl>
-                  {record.lifecycle.paymentHold ? <p className={styles.footnote}>Payment hold</p> : null}
+                  {record.lifecycle.paymentHold && (
+                    <p className={styles.footnote}>Payment hold{index === firstPaymentHold && <> <ArtistInfo label="About payment hold" compact>This order has a payment or checkout restriction. The state of the license is tracked separately.</ArtistInfo></>}</p>
+                  )}
                   {record.lifecycle.testOnly ? <p className={styles.footnote}>Test record · No commercial rights</p> : null}
                 </div>
               </li>

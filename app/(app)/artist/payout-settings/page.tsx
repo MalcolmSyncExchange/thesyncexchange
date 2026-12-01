@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { ArtistInfo } from "@/components/artist/artist-info";
 import { ArtistPageHeading } from "@/components/artist/artist-page-heading";
 import { buttonVariants } from "@/components/ui/button";
 import { getArtistFinance } from "@/services/artist/finance";
@@ -20,15 +21,15 @@ export default async function PayoutSettingsPage() {
         <h2 id="payout-availability" className="text-lg font-semibold">Payout Availability</h2>
         <dl className="grid gap-4 md:grid-cols-3">
           <div className="space-y-2">
-            <dt className="font-medium">Transfer Setup</dt>
+            <dt className="font-medium"><span>Transfer Setup</span> <ArtistInfo label="About transfer setup" compact>A transfer moves funds to a connected payout account. Setup can require identity or business verification. A transfer is separate from a bank payout.</ArtistInfo></dt>
             <dd className="text-sm text-muted-foreground"><strong className="text-foreground">Unavailable.</strong> Verification and bank setup are closed in this workspace.</dd>
           </div>
           <div className="space-y-2">
-            <dt className="font-medium">Sandbox Bank Payouts</dt>
+            <dt className="font-medium"><span>Sandbox Bank Payouts</span> <ArtistInfo label="About sandbox bank payouts" compact>A sandbox is a test environment. A test payout can simulate the steps of sending funds to a bank without moving real money.</ArtistInfo></dt>
             <dd className="text-sm text-muted-foreground"><strong className="text-foreground">Unavailable here.</strong> This workspace does not report test bank capability.</dd>
           </div>
           <div className="space-y-2">
-            <dt className="font-medium">Live Bank Payouts</dt>
+            <dt className="font-medium"><span>Live Bank Payouts</span> <ArtistInfo label="About live bank payouts" compact>A live bank payout moves real money from a payout account to your bank. It is unavailable here. Recorded earnings do not establish payout eligibility.</ArtistInfo></dt>
             <dd className="text-sm text-muted-foreground"><strong className="text-foreground">Unavailable.</strong></dd>
           </div>
         </dl>

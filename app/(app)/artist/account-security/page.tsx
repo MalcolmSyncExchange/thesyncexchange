@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { ArtistInfo } from "@/components/artist/artist-info";
 import { ArtistPageHeading } from "@/components/artist/artist-page-heading";
 import { EmailSecurityForm } from "@/components/forms/account-security-form";
 import { buttonVariants } from "@/components/ui/button";
@@ -31,7 +32,7 @@ export default async function ArtistAccountSecurityPage() {
             </Link>
           </section>
           <section className="space-y-3 rounded-xl border border-border bg-card p-4 sm:p-6" aria-labelledby="security-verification">
-            <h2 id="security-verification" className="text-lg font-semibold">Authenticator Verification</h2>
+            <div className="flex items-center gap-1"><h2 id="security-verification" className="text-lg font-semibold">Authenticator Verification</h2><ArtistInfo label="About authenticator verification" compact>An authenticator app gives you a short-lived code. Entering that code confirms you have access to the authenticator already linked to your account.</ArtistInfo></div>
             <p className="text-sm leading-6 text-muted-foreground">If your account already uses an authenticator, continue to the verification screen.</p>
             <Link className={buttonVariants({ variant: "outline", className: "min-h-11" })} href="/account/security">Open verification</Link>
           </section>

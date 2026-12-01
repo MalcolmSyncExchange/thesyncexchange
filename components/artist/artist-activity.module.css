@@ -14,6 +14,17 @@
   padding-left: 14px;
 }
 
+.metricHelp {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+.metricHelp > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .metrics dt, .state p {
   color: #d4e9e6;
   font-size: .875rem;
@@ -167,4 +178,10 @@
   .record { gap: 10px 14px; }
   .record > .identity, .record > :last-child { grid-column: 1 / -1; }
   .record > :last-child { border-top: 1px solid var(--finance-border); padding-top: 10px; }
+}
+
+@media (min-width: 371px) and (max-width: 480px) {
+  .metrics:has(> :nth-child(3):last-child) {
+    grid-template-columns: minmax(0, .8fr) repeat(2, minmax(0, 1.1fr));
+  }
 }

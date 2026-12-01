@@ -1,3 +1,5 @@
+import { artistFinanceHelp } from "@/components/artist/artist-finance-help";
+import { ArtistInfo } from "@/components/artist/artist-info";
 import Link from "next/link";
 import { ArrowDownToLine, ArrowDownUp, ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Music2, ReceiptText } from "lucide-react";
 
@@ -198,7 +200,7 @@ export function EarningsReport({ report }: { report: AccountingReport }) {
       <div className={styles.activityHeading}>
         <div className={styles.sectionHeading}>
           <h2 id="finance-activity">Activity</h2>
-          <p>Licensing transactions, contributor allocations, and recorded payouts.</p>
+          <p>Licensing transactions, contributor allocations, and recorded payouts <ArtistInfo label="About recorded payouts" compact>{artistFinanceHelp.payouts}</ArtistInfo></p>
         </div>
         <div className={styles.activityActions}>
           <span className={styles.activityCount}>

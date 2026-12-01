@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { ArrowUpRight, Info, Landmark } from "lucide-react";
 
+import { artistFinanceHelp } from "@/components/artist/artist-finance-help";
+import { ArtistInfo } from "@/components/artist/artist-info";
 import { EarningsReport } from "@/components/finance/earnings-report";
 import { SubscriptionStatus } from "@/components/finance/subscription-status";
 import styles from "@/components/finance/artist-finances.module.css";
@@ -23,17 +25,17 @@ const adjustmentFields = [
   ["Platform fees on managed sales", "commissionMinor"],
 ] as const;
 
-function Balance({ amounts }: { amounts: Record<string, string> }) {
+function Balance({ amounts, showHelp }: { amounts: Record<string, string>; showHelp: boolean }) {
   return (
     <div className={styles.currencyBalance}>
       <div className={styles.balanceLead}>
-        <span>Your net earnings</span>
+        <span>Your net earnings{showHelp && <> <ArtistInfo label="About your net earnings" compact onDark>{artistFinanceHelp.earnedMinor}</ArtistInfo></>}</span>
         <strong className={styles.balanceAmount}>{formatMinor(amounts.earnedMinor, amounts.currency)}</strong>
       </div>
       <dl className={styles.balanceMetrics}>
         {balanceFields.map(([label, field]) => (
           <div key={field}>
-            <dt>{label}</dt>
+            <dt>{label}{showHelp && <> <ArtistInfo label={`About ${label.toLowerCase()}`} compact onDark>{artistFinanceHelp[field]}</ArtistInfo></>}</dt>
             <dd>{formatMinor(amounts[field], amounts.currency)}</dd>
           </div>
         ))}
@@ -43,7 +45,7 @@ function Balance({ amounts }: { amounts: Record<string, string> }) {
         <dl className={styles.balanceMetrics}>
           {adjustmentFields.map(([label, field]) => (
             <div key={field}>
-              <dt>{label}</dt>
+              <dt>{label}{showHelp && <> <ArtistInfo label={`About ${label.toLowerCase()}`} compact onDark>{artistFinanceHelp[field]}</ArtistInfo></>}</dt>
               <dd>{formatMinor(amounts[field], amounts.currency)}</dd>
             </div>
           ))}
@@ -74,14 +76,17 @@ export default async function EarningsPage({ searchParams }: { searchParams: Pro
       </header>
 
       <section className={styles.overview} aria-labelledby="recorded-earnings">
-        <h2 id="recorded-earnings" className={styles.overviewHeading}>Recorded earnings</h2>
+        <div className="flex items-center gap-1">
+          <h2 id="recorded-earnings" className={styles.overviewHeading}>Recorded earnings</h2>
+          <ArtistInfo label="About recorded earnings" compact onDark>{artistFinanceHelp.recorded}</ArtistInfo>
+        </div>
         {overview.state === "limited" ? (
           <div className={styles.noBalance}>
             <strong>All-transaction totals unavailable</strong>
             <p>Review individual amounts in Activity. This account has more than 50 recorded transactions.</p>
           </div>
         ) : overview.totals.length ? (
-          overview.totals.map(amounts => <Balance key={amounts.currency} amounts={amounts} />)
+          overview.totals.map((amounts, index) => <Balance key={amounts.currency} amounts={amounts} showHelp={index === 0} />)
         ) : (
           <div className={styles.noBalance}>
             <strong>No recorded earnings</strong>

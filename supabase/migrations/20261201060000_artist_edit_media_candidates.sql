@@ -221,10 +221,10 @@ begin
   body:=pg_get_functiondef('submission_media.do_admit(uuid,uuid,text)'::regprocedure);
   if position(anchor in body)=0 then raise exception 'Unexpected fenced worker admission contract'; end if;
   execute replace(body,anchor,'('||anchor||' or exists(
-    select 1 from submission_media.assets a join submission_media.edit_media_candidates c
-      on c.asset_id=coalesce(a.source_asset_id,a.id) and c.submission_id=a.submission_id
-    where a.id=x.asset_id and c.submission_id=s.id
-      and submission_media.edit_media_candidate_visible(s.owner_id,s.id,c.asset_id)
+    select 1 from submission_media.assets a join submission_media.edit_media_candidates staged_candidate
+      on staged_candidate.asset_id=coalesce(a.source_asset_id,a.id) and staged_candidate.submission_id=a.submission_id
+    where a.id=x.asset_id and staged_candidate.submission_id=s.id
+      and submission_media.edit_media_candidate_visible(s.owner_id,s.id,staged_candidate.asset_id)
   ))');
 end
 $patch$;

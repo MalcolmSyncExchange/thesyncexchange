@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight, FileAudio, Music2, Plus, Search, ShieldAlert
 import { PreviewAudioButton } from "@/components/audio/preview-audio-provider";
 import { ArtistInfo } from "@/components/artist/artist-info";
 import { ArtistTrackStatus } from "@/components/artist/tracks/artist-track-status";
+import { SubmissionDraftList } from "@/components/artist/uploads/submission-draft-list";
 import { Button } from "@/components/ui/button";
 import { DataState } from "@/components/ui/data-state";
 import { FirstUseState } from "@/components/ui/first-use-state";
@@ -32,7 +33,12 @@ export function ArtistCatalogView({ data }: { data: ArtistCatalogPageData }) {
           </div>
           <p>{firstUse ? "This is where your tracks and their review status will live." : "Review each track’s Buyer visibility, assets, rights records, and active license options."}</p>
         </div>
-        {!firstUse ? <Button asChild size="lg"><Link href="/artist/submit"><Plus aria-hidden="true" className="h-4 w-4" />Add track</Link></Button> : null}
+        <div className={styles.headerActions}>
+          <Button asChild size="lg"><Link href="/artist/submit"><Plus aria-hidden="true" className="h-4 w-4" />Add track</Link></Button>
+          <Button asChild size="lg" variant="outline" className="h-auto min-h-11 whitespace-normal px-4 text-center">
+            <Link href="/artist/catalog/manage">Manage metadata &amp; publication</Link>
+          </Button>
+        </div>
       </header>
 
       {!firstUse ? <dl className={styles.summary} aria-label="Catalog summary">
@@ -63,7 +69,6 @@ export function ArtistCatalogView({ data }: { data: ArtistCatalogPageData }) {
         eyebrow="My catalog · 0 tracks"
         title="Your catalog starts with one track."
         description="Add your music here. Drafts stay private while you work; submission sends a track for review."
-        action={<Button asChild size="lg"><Link href="/artist/submit"><Plus aria-hidden="true" className="h-4 w-4" />Add your first track</Link></Button>}
         steps={[
           { title: "Start a draft", description: "Enter the track details you have now." },
           { title: "Complete the submission", description: "Add the required information before review." },
@@ -144,6 +149,8 @@ export function ArtistCatalogView({ data }: { data: ArtistCatalogPageData }) {
           {data.page === data.pageCount ? <span className={styles.disabledLink} aria-disabled="true">Next<ChevronRight aria-hidden="true" /></span> : <Button asChild variant="outline"><Link href={buildCatalogHref({ query: data.query, status: data.status, page: data.page + 1 })}>Next<ChevronRight aria-hidden="true" /></Link></Button>}
         </nav>
       ) : null}
+
+      <SubmissionDraftList catalogSection />
     </div>
   );
 }

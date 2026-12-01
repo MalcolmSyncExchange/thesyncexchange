@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {createHash,createHmac,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import pg from '/src/node_modules/pg/lib/index.js';
 import {ids,seedDatabase} from '/src/tests/helpers/artist-baseline-db.mjs';
@@ -40,8 +41,13 @@ const server=brokerServer({config,pool,dispatcher:new DispatchAuthority(pool),
  storageFactory:(authority,lease)=>new StagingStorage(service,()=>authority.inspectOutput(lease),storageFetch),
  log:x=>{if(x.code)console.log('Broker status',x.code);}
 });
-let phase='database connection';
+let phase='pre-claim parser verification';
 try {
+ const abi=spawnSync('/usr/bin/python3',['-I','-S','-c','import ctypes; c=ctypes.CDLL(None,use_errno=True); print(c.syscall(444,0,0,1),ctypes.get_errno())'],{env:{},encoding:'utf8'});
+ console.log('Worker Landlock ABI and errno',abi.stdout?.trim(), 'uid',process.getuid());
+ await new MediaTools('/opt/media/bin').verify();
+ console.log('Confined tools verified before fixture mutations');
+ phase='database connection';
  await sql.connect();
  await sql.query("select set_config('request.jwt.claim.role','service_role',false)");
  await sql.query("insert into storage.buckets(id,name,public) values ('submission-source','submission-source',false),('submission-derived','submission-derived',false),('submission-artwork','submission-artwork',false),('rights-evidence','rights-evidence',false),('purchase-assets','purchase-assets',false),('track-audio','track-audio',false) on conflict do nothing");
@@ -94,7 +100,9 @@ try {
   const remote=new RemoteBroker({...config,EXECUTION_PERMIT_ID:p.permit_id,EXECUTION_NAME:execution},{
    token:async()=>workerToken,fetcher:(u,o)=>{assert.ok(u.startsWith(config.BROKER_URL+'/'));return fetch(base+u.slice(config.BROKER_URL.length),o);}
   });
-  await runOne(remote,new MediaTools('/opt/media/bin'),build);
+  phase='worker pre-claim or '+type;
+  const outcome=await runOne(remote,new MediaTools('/opt/media/bin'),build);
+  console.log('Worker outcome',type,outcome?.state??'unknown');
   const done=(await sql.query('select state,attempt from submission_media.jobs where id=$1',[j.id])).rows[0];
   assert.deepEqual(done,{state:'succeeded',attempt:1});
   console.log('Verified fenced job',type);

@@ -32,5 +32,7 @@ jobs:
           rm -rf fixture-config
           npm ci --ignore-scripts
           docker build -f workers/media/Dockerfile --build-arg SOURCE_REVISION="$(git rev-parse HEAD)" --build-arg SOURCE_TREE="$(git rev-parse HEAD^{tree})" -t pr92-local-proof:fixture .
+      - name: Verify confined source decoding on this runner
+        run: docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --read-only --user 1000:1000 --tmpfs /work:rw,noexec,nosuid,nodev,size=512m,mode=700,uid=1000,gid=1000 --entrypoint /usr/local/bin/node pr92-local-proof:fixture --test --test-name-pattern='source: WAV' /app/tests/media-worker-media.test.mjs
       - name: Run private replacement and Buyer continuity
         run: bash "$RUNNER_TEMP/pr92-fixture/launch.sh"

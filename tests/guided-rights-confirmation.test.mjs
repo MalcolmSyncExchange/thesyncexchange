@@ -45,7 +45,11 @@ test('malformed contact declarations remain recoverable drafts but cannot pass f
 test('guided panels preserve keyboard labels, mobile layout, indexed errors, document authorization and truthful inactive invitations',()=>{
  const ui=readFileSync(new URL('../components/artist/uploads/structured-rights.tsx',import.meta.url),'utf8');for(const area of rightsAreas)assert.ok(readFileSync(new URL('../lib/media/guided-rights.ts',import.meta.url),'utf8').includes(area));
  for(const token of ['aria-label="Rights areas"','aria-current','type="radio"','overflow-x-auto','sm:grid-cols-2','focusRequest','key+\'.\'+i','/api/media/documents/','Secure owner invitations are not active yet','Preserved ownership and authority notes'])assert.ok(ui.includes(token),token);
- const work=readFileSync(new URL('../components/artist/uploads/submission-workspace.tsx',import.meta.url),'utf8');assert.match(work,/if\(submittingRef.current\)return/);assert.match(work,/await mutation<\{review_id:string;track_id:string\}>/);assert.match(work,/router.replace\(confirmationPath/);assert.match(work,/snapshot\?\.review\?\.state==='pending'/);
+ const work=readFileSync(new URL('../components/artist/uploads/submission-workspace.tsx',import.meta.url),'utf8');
+ assert.match(work,/async function submitReview\(\)\{\s*if\(fieldsDisabled\|\|submittingRef\.current\)\s*return/);
+ assert.match(work,/await mutation<\{review_id:string;track_id:string\}>/);
+ assert.match(work,/router\.replace\(confirmationPath/);
+ assert.match(work,/snapshot\?\.review\?\.state==='pending'/);
 });
 
 test('persisted questionnaire answers cannot contradict explicit shared or sole ownership at final review',()=>fresh(async db=>{const s=await create(db),form=d();form.masterOwnershipChoice='self';form.masterOwners=[{name:'A',percentage:'60'},{name:'B',percentage:'40'}];await artist(db,'media_submission_save_draft',[s,form,0,randomUUID()]);assert.ok(submissionIssues(form).some(i=>i.field==='masterOwners'&&i.message.includes('sole ownership')));await assert.rejects(db.query('select submission_media.validate_workspace_rights($1,$2,true)',[s,form]),/conflicts with declared shares/);form.masterOwnershipChoice='shared';form.masterOwners=[{name:'A',percentage:'100'}];await assert.rejects(db.query('select submission_media.validate_workspace_rights($1,$2,true)',[s,form]),/conflicts with declared shares/);}));

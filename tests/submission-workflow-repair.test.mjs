@@ -53,7 +53,7 @@ test('upload-first navigation groups every retained field into the correct four-
  assert.match(ui,/\[active,setActive\]=useState\(0\)/);
  assert.match(ui,/setVisualFile\(file\);setActive\(0\);await flush\(\);setFirstFile\(file\)/);
  assert.match(ui,/active===0\|\|active===3\?'':'hidden'/,'workbench remains mounted during background analysis and transfer');
- assert.match(ui,/if\(!dirty\|\|loading\|\|conflict\|\|recovery\)return/,'draft autosave does not wait for file transfer');
+ assert.match(ui,/if\(!capabilities\?\.drafts\|\|!dirty\|\|loading\|\|conflict\|\|recovery\)return/,'enabled draft autosave does not wait for file transfer');
  const issues=submissionIssues({...blankSubmissionDraft(),contributors:[{name:'',role:'writer'}]});
  assert.equal(issues.find(x=>x.field==='title').step,1);assert.equal(issues.find(x=>x.field==='contributors').step,1);assert.equal(issues.find(x=>x.field==='rightsDeclared').step,2);assert.equal(issues.find(x=>x.field==='licenseCategories').step,2);
  assert.ok(!issues.some(x=>x.field==='bpm'),'unavailable BPM estimate is not a submission blocker');

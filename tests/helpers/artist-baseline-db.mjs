@@ -47,6 +47,22 @@ export const adaptMigrationForPGlite = sql => sql
   .replace(/create extension if not exists "pgcrypto";/gi,'')
   // Only PGlite lacks extension metadata; native replay uses exact source SQL.
   .replace(/  if pg_catalog\.to_regprocedure\('extensions\.digest\(text,text\)'\)[\s\S]*?end if;/,'');
+const novemberCeiling = "20261119004313_digitalocean_november_20usd_ceiling.sql";
+const approvedAllowance = "20261119213500_digitalocean_35usd_allowance.sql";
+
+// Fixture replay reconstructs the dormant November control row required by
+// the historical allowance. Admission tests still use the real UTC month.
+export async function replayAllowanceFixture(file, apply, sql, throughMigration = null) {
+ const includesAllowance = throughMigration === null || throughMigration >= approvedAllowance;
+ if(includesAllowance && file===novemberCeiling) {
+  await apply("update submission_media.do_control set month='2026-11' where singleton");
+ }
+ await apply(sql);
+ if(file===approvedAllowance) {
+  await apply("update submission_media.do_control set month=to_char(clock_timestamp() at time zone 'UTC','YYYY-MM') where singleton");
+ }
+}
+
 // No URL option exists: fixtures always run inside a new in-memory PostgreSQL instance.
 export async function database(target='repository', {seed=true,throughMigration=null}={}) {
  if (!['repository','pr27','historical-repository','production','staging'].includes(target)) throw Error('Unknown captured baseline');
@@ -61,7 +77,7 @@ export async function database(target='repository', {seed=true,throughMigration=
    if(target==='repository'&&file==='20261120185517_guided_rights_submission_confirmation.sql')await restoreRetainedRights();
    // Only extension installation is omitted; function names/bodies are unchanged.
    const sql=adaptMigrationForPGlite(source(`supabase/migrations/${file}`));
-   try { await db.exec(sql); } catch(error) { throw Error(`Repository migration ${file}: ${error.message}`,{cause:error}); }
+   try { await replayAllowanceFixture(file, sql => db.exec(sql), sql, throughMigration); } catch(error) { throw Error(`Repository migration ${file}: ${error.message}`,{cause:error}); }
   }
   if(target==='repository') {
    // Restore the already-installed production rights contract only in the local

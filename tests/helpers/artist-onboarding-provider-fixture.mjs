@@ -20,6 +20,12 @@ export async function startArtistFixture(options={}) {
   const p=ctx.body;
   if(options.rpc){const handled=await options.rpc(name,p,{db,auth,images,ctx});if(handled)return handled.value;}
   if(name==='save_artist_account_step')return (await db.query('select to_jsonb(public.save_artist_account_step($1::uuid,$2::timestamptz,$3::text,$4::jsonb,$5::jsonb,$6::text,$7::boolean,$8::text,$9::boolean)) value',[p.p_actor,p.p_expected,p.p_step,JSON.stringify(p.p_public),JSON.stringify(p.p_private),p.p_avatar||null,Boolean(p.p_remove_avatar),p.p_notice_version||null,Boolean(p.p_accept)])).rows[0].value;
+  if(name==='read_completed_artist_account_rights')return (await db.query('select public.read_completed_artist_account_rights() value')).rows[0].value;
+  if(name==='save_completed_artist_account'){
+   const params=[p.p_actor,p.p_expected,p.p_scope,JSON.stringify(p.p_public),JSON.stringify(p.p_private),
+    p.p_avatar??null,p.p_remove_avatar??false,p.p_notice_version??null,p.p_accept??false];
+   return (await db.query('select to_jsonb(public.save_completed_artist_account($1::uuid,$2::timestamptz,$3::text,$4::jsonb,$5::jsonb,$6::text,$7::boolean,$8::text,$9::boolean)) value',params)).rows[0].value;
+  }
   if(name==='complete_artist_onboarding_atomic')return (await db.query('select to_jsonb(public.complete_artist_onboarding_atomic($1::uuid,$2::timestamptz)) value',[p.p_actor_id,p.p_expected_updated_at])).rows[0].value;
   if(name==='get_own_artist_finance')return (await db.query('select to_jsonb(r) value from public.get_own_artist_finance() r')).rows.map(x=>x.value);
   if(['auth_session_is_active','sec_has_capability','sec_context','sec_dashboard','sec_read','sec_command','sec_customer_command','sec_record_denial','sec_admit','sec_audit_manifest','sec_registration_open','notification_preferences','notification_operations','notification_retry','analytics_preferences','analytics_signup_consent','analytics_operations','analytics_financial_source','analytics_booked_finance'].includes(name)){const names=(await db.query("select proargnames,pronargs from pg_proc where proname=$1 and pronamespace='public'::regnamespace",[name])).rows[0];const params=(names.proargnames||[]).slice(0,names.pronargs).map(k=>p[k]??null);return (await db.query('select public.'+name+'('+params.map((_,i)=>'$'+(i+1)).join(',')+') value',params)).rows[0].value;}

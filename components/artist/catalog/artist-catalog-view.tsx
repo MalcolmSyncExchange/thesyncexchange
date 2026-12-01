@@ -27,7 +27,7 @@ export function ArtistCatalogView({ data }: { data: ArtistCatalogPageData }) {
       <header className={styles.header}>
         <div>
           <p className={styles.eyebrow}>Artist catalog</p>
-          <div className="flex items-center gap-2"><h1>Your music, organized.</h1>
+          <div className="flex items-center gap-2"><h1 data-artist-page-title="prominent">Your music, organized.</h1>
             <ArtistInfo label="About your catalog">Drafts and submissions are private. Buyer discovery depends on catalog publication and current eligibility.</ArtistInfo>
           </div>
           <p>{firstUse ? "This is where your tracks and their review status will live." : "Review each track’s Buyer visibility, assets, rights records, and active license options."}</p>

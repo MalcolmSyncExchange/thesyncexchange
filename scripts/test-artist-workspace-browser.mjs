@@ -74,7 +74,7 @@ const fixture = await startAuthFixture({
     if (route === "license_records") {
       if (licensing === "failure") return json({ message: "Synthetic outage" }, 503);
       return json({ role: "artist", total: licensing === "empty" ? 0 : 21,
-        items: licensing === "empty" ? [] : [license], page: body.p_page, size: body.p_size });
+        items: licensing === "empty" || body.p_page > 2 ? [] : [license], page: body.p_page, size: body.p_size });
     }
     if (route === "get_own_artist_finance") {
       if (payoutRead === "failure") return json({ code: "57014", message: "PAYOUT_PROVIDER_DETAIL_CANARY", details: null, hint: null }, 500);
@@ -96,6 +96,17 @@ const env = {
 };
 const heading = (page, name) => page.getByRole("heading", { level: 1, name, exact: true });
 const next = "node_modules/next/dist/bin/next";
+const overviewMetric = (section, label) => section.getByText(label, { exact: true }).locator("xpath=following-sibling::dd[1]");
+async function keyboardActivate(page, link) {
+  await page.keyboard.press("Tab");
+  await link.focus();
+  await expect(link).toBeFocused();
+  assert.ok(await link.evaluate(element => {
+    const style = getComputedStyle(element);
+    return style.outlineStyle !== "none" && parseFloat(style.outlineWidth) >= 2;
+  }), "The focused retry link should have a visible outline");
+  await page.keyboard.press("Enter");
+}
 const pageErrors = [];
 let app, browser, log;
 let checks = 0;
@@ -160,17 +171,25 @@ try {
     trackRead = "empty";
     await go("rights-holders");
     await expect(page.getByText("Prepare your ownership information")).toBeVisible();
+    const overview = page.getByRole("region", { name: "Ownership Overview" });
+    await expect(overviewMetric(overview, "Tracks listed")).toHaveText("0");
+    await expect(page.getByRole("link", { name: "Open Rights Review" })).toHaveAttribute("href", "/artist/rights");
+    await page.screenshot({ path: path.join(output, "rights-holders-empty.png") });
 
     trackRead = "failure";
     await go("rights-holders");
     await expect(page.getByText("Rights holders temporarily unavailable")).toBeVisible({ timeout: 15_000 });
     await expect(page.getByText("Prepare your ownership information")).toHaveCount(0);
+    await expect(overviewMetric(overview, "Tracks listed")).toHaveCount(0);
     assert.doesNotMatch(await page.content(), /TRACK_PROVIDER_DETAIL_CANARY|PRIVATE_HOLDER_CANARY/);
     await page.screenshot({ path: path.join(output, "rights-holders-provider-failure.png") });
 
     trackRead = "populated";
-    await page.getByRole("link", { name: "Check again" }).click();
+    await keyboardActivate(page, page.getByRole("link", { name: "Check again" }));
     await expect(page.getByText("Synthetic Holder")).toBeVisible();
+    await expect(overviewMetric(overview, "Tracks listed")).toHaveText("1");
+    await expect(overviewMetric(overview, "With declarations")).toHaveText("1");
+    await expect(overviewMetric(overview, "Without declarations")).toHaveText("0");
     await expect(page.getByText("Rights holders temporarily unavailable")).toHaveCount(0);
     trackRead = "empty";
   });
@@ -181,12 +200,31 @@ try {
     await expect(page.getByRole("link", { name: /download/i })).toHaveCount(0);
     await page.getByRole("link", { name: "Next", exact: true }).click();
     await expect(page.getByText("Page 2 of 2")).toBeVisible();
-    for (const [state, message] of [["empty", "No licensing activity yet"], ["failure", "Licensing activity temporarily unavailable"]]) {
-      licensing = state;
-      await go("licenses");
-      await expect(page.getByText(message, { exact: true })).toBeVisible();
-    }
+    const overview = page.getByRole("region", { name: "Licensing Overview" });
+    await expect(overviewMetric(overview, "License records")).toHaveText("21");
+    await expect(overviewMetric(overview, "On this page")).toHaveText("1");
+    await go("licenses?page=3");
+    await expect(page.getByText("No records on this page")).toBeVisible();
+    await expect(overviewMetric(overview, "License records")).toHaveText("21");
+    await expect(overviewMetric(overview, "On this page")).toHaveText("0");
+    await page.getByRole("link", { name: "Back to first page" }).click();
+    await expect(page.getByText("Page 1 of 2")).toBeVisible();
+
+    licensing = "empty";
+    await go("licenses");
+    await expect(page.getByText("No licensing activity yet")).toBeVisible();
+    await expect(overviewMetric(overview, "License records")).toHaveText("0");
+    await page.screenshot({ path: path.join(output, "licenses-empty.png") });
+
+    licensing = "failure";
+    await go("licenses?page=2");
+    await expect(page.getByText("Licensing activity temporarily unavailable")).toBeVisible();
+    await expect(overviewMetric(overview, "License records")).toHaveCount(0);
+    await expect(page.getByText("No licensing activity yet")).toHaveCount(0);
+    await page.screenshot({ path: path.join(output, "licenses-provider-failure.png") });
     licensing = "populated";
+    await keyboardActivate(page, page.getByRole("link", { name: "Try again" }));
+    await expect(page.getByText("Page 2 of 2")).toBeVisible();
   });
   let status = { reads: false, drafts: false, uploads: false, processing: false };
   let unavailable = false;
@@ -247,14 +285,23 @@ try {
     status = { reads: false, drafts: false, uploads: false, processing: false };
   });
   await check("Chrome desktop and mobile screenshots, keyboard and touch information controls", async () => {
-    const routes = ["dashboard", "catalog", "rights-holders", "licenses", "payout-settings", "profile", "account-security", "submit"];
-    trackRead = "empty";
+    const routes = ["dashboard", "catalog", "rights-holders", "licenses", "earnings", "payout-settings", "profile", "account-security", "submit"];
     for (const [width, height, scheme] of [[1440, 1000, "light"], [1440, 1000, "dark"], [390, 844, "light"], [390, 844, "dark"]]) {
       await page.setViewportSize({ width, height });
       await page.emulateMedia({ colorScheme: scheme });
       for (const route of routes) {
+        trackRead = route === "rights-holders" ? "populated" : "empty";
         await go(route);
-        await expect(page.locator("#artist-main h1").first()).toBeVisible();
+        const title = page.locator("#artist-main h1").first();
+        await expect(title).toBeVisible();
+        const typography = await title.evaluate(element => {
+          const style = getComputedStyle(element);
+          return { size: parseFloat(style.fontSize), weight: Number(style.fontWeight) };
+        });
+        const prominent = ["dashboard", "catalog", "profile", "earnings"].includes(route);
+        assert.equal(typography.size, width === 390 ? (prominent ? 30 : 27) : (prominent ? 44 : 32), route);
+        assert.ok(typography.weight >= 600, route);
+        console.log(`HEADING ${route} ${width} ${scheme} ${typography.size}px`);
         await page.screenshot({ path: path.join(output, `${route}-${width}-${scheme}.png`), animations: "disabled" });
         const layout = await page.locator("#artist-main").evaluate(main => {
           const viewport = document.documentElement.clientWidth;

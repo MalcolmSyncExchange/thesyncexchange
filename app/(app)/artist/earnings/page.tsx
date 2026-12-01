@@ -65,7 +65,7 @@ export default async function EarningsPage({ searchParams }: { searchParams: Pro
     <div className={styles.page}>
       <header className={styles.pageHeader}>
         <div>
-          <h1>Finances</h1>
+          <h1 data-artist-page-title="prominent">Finances</h1>
           <p>Track your licensing earnings and download statements.</p>
         </div>
         <Link className={styles.outlineButton} href="/artist/payout-settings">

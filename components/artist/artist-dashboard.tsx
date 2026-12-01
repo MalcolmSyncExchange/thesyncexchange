@@ -28,7 +28,7 @@ export function ArtistDashboard({ tracks, summary, finances }: { tracks: ArtistD
     <div className={styles.dashboard}>
       <header className={styles.intro}>
         <p className={styles.eyebrow}>Artist dashboard</p>
-        <h1 className={styles.title}>{firstUse ? "Your music has a place here." : "Your next release starts here."}</h1>
+        <h1 className={styles.title} data-artist-page-title="prominent">{firstUse ? "Your music has a place here." : "Your next release starts here."}</h1>
         <p className={styles.subtitle}>{firstUse ? "Start with a track. Build your catalog as your music moves through review." : "Continue a draft or check where your music stands."}</p>
       </header>
       {finances}

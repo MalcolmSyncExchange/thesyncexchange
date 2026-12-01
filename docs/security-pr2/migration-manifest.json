@@ -361,6 +361,10 @@
     {
       "file": "20261201040000_split_completed_artist_account.sql",
       "sha256": "1f422561f5fa85c84605561134a949cc74267daf78ccaac5023dcbeb6358f221"
+    },
+    {
+      "file": "20261201050000_artist_edit_media_snapshot.sql",
+      "sha256": "fbb782f643529347dca26f4e0034d9e7aa6329633c2bd3e4a537be3caec6c4cc"
     }
   ],
   "storageBuckets": {

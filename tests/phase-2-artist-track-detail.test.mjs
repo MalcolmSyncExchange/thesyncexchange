@@ -4,11 +4,12 @@ import { readFile } from "node:fs/promises";
 
 const source = path => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 
-test("Track Detail is read-first and preserves the explicit compatibility editor", async () => {
-  const [detailRoute, detailView, editRoute] = await Promise.all([
+test("Track Detail is read-first and preserves the explicit Edit Track workspace", async () => {
+  const [detailRoute, detailView, editRoute, editForm] = await Promise.all([
     source("app/(app)/artist/tracks/[slug]/page.tsx"),
     source("components/artist/tracks/artist-track-detail.tsx"),
-    source("app/(app)/artist/tracks/[slug]/edit/page.tsx")
+    source("app/(app)/artist/tracks/[slug]/edit/page.tsx"),
+    source("components/forms/submit-music-form.tsx")
   ]);
 
   assert.match(detailRoute, /getArtistTrackDetail/);
@@ -16,7 +17,7 @@ test("Track Detail is read-first and preserves the explicit compatibility editor
   assert.match(detailView, /\/artist\/tracks\/\$\{track\.slug\}\/edit/);
   assert.match(editRoute, /getArtistTrackBySlug/);
   assert.match(editRoute, /SubmitMusicForm/);
-  assert.match(editRoute, /Compatibility editor/);
+  assert.match(editForm, /title="Edit Track"/);
 });
 
 test("Track Detail retains every frozen tab and truthful deferred states", async () => {

@@ -83,3 +83,62 @@ test('a reused notice version with different content fails closed',()=>fresh(asy
 }));
 
 test('Buyer Preview performs a public-only read and starts a fresh document from the private editor',()=>{const route=source('app/(app)/artist/profile/preview/page.tsx');assert.doesNotMatch(route,/getArtistOnboardingState/);assert.match(route,/getArtistPublicPresentation/);assert.match(source('components/artist/profile/artist-profile-editor.tsx'),/<a className="underline" href="\/artist\/profile\/preview">/);});
+
+const accountVersion=async db=>(await db.query('select updated_at::text version from user_profiles where id=$1',[ids.a])).rows[0].version;
+const saveScoped=async(db,scope,pub,priv,{version,actor=ids.a}={})=>db.query(
+ 'select save_completed_artist_account($1,$2,$3,$4::jsonb,$5::jsonb)',
+ [actor,version??await accountVersion(db),scope,JSON.stringify(pub),JSON.stringify(priv)]
+);
+const readRights=db=>db.query('select read_completed_artist_account_rights() as rights');
+
+test('scoped completed Artist edits preserve each other, private evidence and independent state',()=>fresh(async db=>{
+ await all(db);await finish(db);
+ await db.query("update artist_profiles set payout_email='kept@fixture.invalid',verification_status='verified' where user_id=$1",[ids.a]);
+ const acceptance=async()=>JSON.stringify((await db.query('select * from artist_account_acceptances')).rows);
+ const beforeNotice=await acceptance();
+ const before=(await asActor(db,ids.a,()=>readRights(db))).rows[0].rights;
+ assert.deepEqual(before.declarations,declarations);
+ assert.deepEqual(Object.keys(before).sort(),['declarations','defaultLicensingPreferences','version']);
+ const changed={...declarations,masterRights:'owner'};
+ await asActor(db,ids.a,()=>saveScoped(db,'rights',{defaultLicensingPreferences:''},{declarations:changed},{version:before.version}),'service_role');
+ const afterRights=(await asActor(db,ids.a,()=>readRights(db))).rows[0].rights;
+ assert.deepEqual(afterRights.declarations,changed);
+ assert.equal(afterRights.defaultLicensingPreferences,null);
+ await assert.rejects(saveScoped(db,'profile',{...basic,...profile},{identity},{version:before.version}),e=>e.code==='PT409');
+ const newIdentity={...identity,legalName:'New Legal Representative'};
+ await saveScoped(db,'profile',{...basic,...profile,artistName:'Edited Name'},{identity:newIdentity},{version:afterRights.version});
+ const after=(await db.query(`select d.identity,d.declarations,a.payout_email,a.verification_status,a.default_licensing_preferences,a.artist_name
+  from artist_account_details d join artist_profiles a on a.user_id=d.user_id where d.user_id=$1`,[ids.a])).rows[0];
+ assert.deepEqual(after,{identity:newIdentity,declarations:changed,payout_email:'kept@fixture.invalid',verification_status:'verified',default_licensing_preferences:null,artist_name:'Edited Name'});
+ assert.equal(await acceptance(),beforeNotice);
+ assert.equal((await row(db)).onboarding_payload.defaultLicensingPreferences,'');
+ assert.deepEqual((await db.query("select action from artist_account_events where action in ('account_profile_edited','account_rights_edited') order by id")).rows.map(r=>r.action),['account_rights_edited','account_profile_edited']);
+ assert.equal((await db.query('select count(*)::int n from tracks')).rows[0].n,0);
+}));
+
+test('completed Artist rights scopes deny unauthorized and invalid writes and preserve legacy absence',()=>fresh(async db=>{
+ await all(db);await finish(db);
+ const version=await accountVersion(db);
+ const preference={defaultLicensingPreferences:'Separate preference'};
+ const before=await snapshot(db);
+ for(const [scope,pub,priv] of [['rights',{}, {declarations}],['rights',preference,{declarations:{...declarations,masterRights:'Shared'}}],['rights',preference,{declarations,identity}],['profile',{...basic,...profile,...preference},{identity}]]){
+  await assert.rejects(saveScoped(db,scope,pub,priv,{version}),e=>e.code==='22023');
+ }
+ await assert.rejects(asActor(db,ids.a,()=>saveScoped(db,'rights',preference,{declarations},{version})),e=>e.code==='42501');
+ for(const id of [ids.b,ids.buyer,ids.admin])await assert.rejects(asActor(db,id,()=>readRights(db)),e=>e.code==='42501');
+ await assert.rejects(asActor(db,ids.a,()=>readRights(db),'authenticated',''),e=>e.code==='42501');
+ assert.equal(await snapshot(db),before);
+ await db.query('delete from artist_account_details where user_id=$1',[ids.a]);
+ assert.equal((await asActor(db,ids.a,()=>readRights(db))).rows[0].rights.declarations,null);
+ await saveScoped(db,'rights',preference,{declarations},{version});
+ assert.deepEqual((await db.query('select identity from artist_account_details where user_id=$1',[ids.a])).rows[0].identity,{});
+}));
+
+test('existing direct licensing preference writes invalidate a loaded rights form',()=>fresh(async db=>{
+ await all(db);await finish(db);
+ const {version}=(await asActor(db,ids.a,()=>readRights(db))).rows[0].rights;
+ await asActor(db,ids.a,()=>db.query("update artist_profiles set default_licensing_preferences='New direct preference' where user_id=$1",[ids.a]));
+ await assert.rejects(saveScoped(db,'rights',{defaultLicensingPreferences:''},{declarations},{version}),e=>e.code==='PT409');
+ assert.equal((await asActor(db,ids.a,()=>readRights(db))).rows[0].rights.defaultLicensingPreferences,'New direct preference');
+ assert.equal((await db.query("select count(*)::int as n from artist_account_events where action='account_licensing_preferences_edited'")).rows[0].n,1);
+}));

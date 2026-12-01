@@ -33,6 +33,15 @@ const license = {
 let accounting = "populated";
 let licensing = "populated";
 let trackRead = "empty";
+let accountRightsRead = "populated";
+const accountRights = {
+  version: "2026-11-29T00:00:00.000Z",
+  declarations: {
+    masterRights: "owner", publishingRights: "shared", collaboratorStatus: "listed",
+    collaborators: [{ name: "Private Account Collaborator", role: "songwriter" }],
+  },
+  defaultLicensingPreferences: "Private account preferences",
+};
 let payoutRead = "empty";
 const payoutEmail = "synthetic-payout@fixture.invalid";
 let savedProfile;
@@ -46,12 +55,18 @@ const fixture = await startAuthFixture({
       return true;
     };
     if (route === "auth_session_is_active") return json(Boolean(session));
-    if (route === "save_artist_account_step" && service && body.p_actor === fixture.artist.id && body.p_step === "edit") {
+    if (route === "save_completed_artist_account" && service && body.p_actor === fixture.artist.id && body.p_scope === "profile") {
       savedProfile = body;
       Object.assign(presentation, { artist_name: body.p_public.artistName, bio: body.p_public.bio, location: body.p_public.location });
       return json(null);
     }
     if (!session || session.account.id !== fixture.artist.id) return false;
+    if (route === "read_completed_artist_account_rights") {
+      if (accountRightsRead === "failure") return json({ code: "08006", message: "ACCOUNT_PROVIDER_CANARY" }, 503);
+      return json(accountRightsRead === "empty" ? {
+        ...accountRights, declarations: null, defaultLicensingPreferences: null,
+      } : accountRights);
+    }
     if (route === "artist_profiles" && url.searchParams.get("user_id") === `eq.${fixture.artist.id}`) {
       const person = { ...presentation, id: fixture.artist.id, user_id: fixture.artist.id };
       return json(String(req.headers.accept).includes("object") ? person : [person]);
@@ -63,6 +78,13 @@ const fixture = await startAuthFixture({
         id: "70333333-3333-4333-8333-333333333333", name: "Synthetic Holder", role_type: "writer",
         ownership_percent: 60, email: "PRIVATE_HOLDER_CANARY",
       }] }]);
+    }
+    if (route === "rights_read" && body.p_track === trackId && body.p_admin === false) {
+      return json({
+        track_id: trackId, title: trackTitle, revision: 0, state: "draft", note: "",
+        draft: null, submitted_version: null, approved_rights: null,
+        documents: [], document_cursor: null, versions: [], decisions: [], history: [],
+      });
     }
     if (route === "accounting_artist_earnings") {
       if (accounting === "failure") return json({ message: "Synthetic outage" }, 503);
@@ -160,18 +182,32 @@ try {
     }
     accounting = "populated";
   });
-  await check("Rights Holders links to track review without private holder contact details", async () => {
+  await check("Rights Holders separates account declarations from the track review destination", async () => {
     trackRead = "populated";
     await go("rights-holders");
     await expect(page.getByText("Synthetic Holder")).toBeVisible();
-    await expect(page.getByRole("link", { name: "Review rights for " + trackTitle })).toHaveAttribute("href", "/artist/rights?track=" + trackId);
+    const trackReview = page.getByRole("link", { name: "Review rights for " + trackTitle });
+    await expect(trackReview).toHaveAttribute("href", "/artist/rights?track=" + trackId);
     assert.doesNotMatch(await page.content(), /PRIVATE_HOLDER_CANARY/);
+    const accountLink = page.getByRole("link", { name: "Edit Account Declarations", exact: true });
+    await expect(accountLink).toHaveAttribute("href", "#account-declarations");
+    await accountLink.click();
+    await expect(page).toHaveURL(origin + "/artist/rights-holders#account-declarations");
+    const account = page.getByRole("region", { name: "Account Declarations" });
+    await expect(account.locator("[name=masterRights]")).toHaveValue("owner");
+    await expect(account.locator("[name=defaultLicensingPreferences]")).toHaveValue("Private account preferences");
+    await expect(account.getByRole("button", { name: "Save account declarations" })).toBeVisible();
+
+    await trackReview.click();
+    await expect(page).toHaveURL(origin + "/artist/rights?track=" + trackId);
+    await expect(page.getByRole("heading", { name: "Rights verification" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: trackTitle, exact: true })).toBeVisible();
   });
   await check("Rights Holders distinguishes empty from provider failure and retries the read", async () => {
     trackRead = "empty";
     await go("rights-holders");
     await expect(page.getByText("Prepare your ownership information")).toBeVisible();
-    const overview = page.getByRole("region", { name: "Ownership Overview" });
+    const overview = page.getByRole("region", { name: "Track Declarations" });
     await expect(overviewMetric(overview, "Tracks listed")).toHaveText("0");
     await expect(page.getByRole("link", { name: "Open Rights Review" })).toHaveAttribute("href", "/artist/rights");
     await page.screenshot({ path: path.join(output, "rights-holders-empty.png") });
@@ -181,6 +217,8 @@ try {
     await expect(page.getByText("Rights holders temporarily unavailable")).toBeVisible({ timeout: 15_000 });
     await expect(page.getByText("Prepare your ownership information")).toHaveCount(0);
     await expect(overviewMetric(overview, "Tracks listed")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Save account declarations" })).toBeEnabled();
+    await expect(page.locator("[name=masterRights]")).toHaveValue("owner");
     assert.doesNotMatch(await page.content(), /TRACK_PROVIDER_DETAIL_CANARY|PRIVATE_HOLDER_CANARY/);
     await page.screenshot({ path: path.join(output, "rights-holders-provider-failure.png") });
 
@@ -191,6 +229,27 @@ try {
     await expect(overviewMetric(overview, "With declarations")).toHaveText("1");
     await expect(overviewMetric(overview, "Without declarations")).toHaveText("0");
     await expect(page.getByText("Rights holders temporarily unavailable")).toHaveCount(0);
+    trackRead = "empty";
+  });
+  await check("Account failure keeps track data visible and retry from the account anchor confirms empty", async () => {
+    accountRightsRead = "failure";
+    trackRead = "populated";
+    await go("rights-holders?error=UNTRUSTED_ERROR#account-declarations");
+    const account = page.getByRole("region", { name: "Account Declarations" });
+    await expect(account.getByRole("status")).toContainText("We couldn’t load your account declarations");
+    await expect(account.getByRole("button", { name: "Save account declarations" })).toHaveCount(0);
+    await expect(page.getByText("Synthetic Holder")).toBeVisible();
+    assert.doesNotMatch(await page.locator("body").innerText(), /ACCOUNT_PROVIDER_CANARY|UNTRUSTED_ERROR/);
+    await page.screenshot({ path: path.join(output, "account-declarations-provider-failure.png") });
+
+    accountRightsRead = "empty";
+    await keyboardActivate(page, account.getByRole("button", { name: "Retry account declarations" }));
+    await expect(account.getByText("No account declarations saved yet.")).toBeVisible();
+    assert.equal(new URL(page.url()).hash, "#account-declarations");
+    await expect(account.locator("[name=masterRights]")).toHaveValue("");
+    await expect(account.locator("[name=defaultLicensingPreferences]")).toHaveValue("");
+    await expect(page.getByText("Synthetic Holder")).toBeVisible();
+    accountRightsRead = "populated";
     trackRead = "empty";
   });
   await check("Licensing is list-only, paginated and distinguishes empty from unavailable", async () => {
@@ -297,7 +356,7 @@ try {
       ["earnings", ["About recorded earnings", "About unposted allocations", "About paid to you", "About recorded payouts"]],
       ["payout-settings", ["About transfer setup", "About sandbox bank payouts", "About live bank payouts"]],
       ["submit", ["About the master recording"]],
-      ["profile", ["About rights declarations"]],
+      ["profile", ["About profile visibility"]],
       ["account-security", ["About authenticator verification"]],
     ];
 
@@ -371,18 +430,19 @@ try {
         }
       }
     }
-    await go("profile");
-    const profileForm = page.locator("form").filter({ has: page.getByRole("button", { name: "Save profile changes" }) });
-    await profileForm.evaluate(form => {
+    await go("rights-holders#account-declarations");
+    const account = page.getByRole("region", { name: "Account Declarations" });
+    const accountForm = account.locator("form");
+    await accountForm.evaluate(form => {
       form.addEventListener("submit", event => {
         event.preventDefault();
         form.dataset.helpSubmit = "true";
       });
     });
-    const declarationHelp = profileForm.getByRole("button", { name: "About rights declarations" });
+    const declarationHelp = account.getByRole("button", { name: "About account declarations" });
     await declarationHelp.press("Enter");
     await expectVisibleTipInViewport(declarationHelp);
-    await expect(profileForm).not.toHaveAttribute("data-help-submit", "true");
+    await expect(accountForm).not.toHaveAttribute("data-help-submit", "true");
     assert.equal(savedProfile, undefined);
     await page.keyboard.press("Escape");
     await expect(tooltip).toBeHidden();
@@ -506,12 +566,15 @@ try {
     await page.locator("[name=artistName]").fill("Synthetic Updated Stage");
     await page.locator("[name=legalName]").fill("PRIVATE_PROFILE_CANARY");
     await page.locator("[name=country]").selectOption("US");
-    await page.locator("[name=masterRights]").selectOption("owner");
-    await page.locator("[name=publishingRights]").selectOption("shared");
+    await expect(page.locator("[name=masterRights], [name=defaultLicensingPreferences]")).toHaveCount(0);
+    await expect(page.getByRole("navigation", { name: "Related account settings" })
+      .getByRole("link", { name: "Rights Holders", exact: true }))
+      .toHaveAttribute("href", "/artist/rights-holders#account-declarations");
     await page.locator("[name=acceptNotice]").check();
     await page.getByRole("button", { name: "Save profile changes" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Profile saved" })).toBeVisible();
     assert.equal(savedProfile.p_private.identity.legalName, "PRIVATE_PROFILE_CANARY");
+    assert.equal(Object.hasOwn(savedProfile.p_private, "declarations"), false);
     const documentRequest = page.waitForRequest(request => request.isNavigationRequest() && new URL(request.url()).pathname === "/artist/profile/preview");
     await page.getByRole("link", { name: "Open Buyer Preview" }).click();
     await documentRequest;
@@ -568,13 +631,14 @@ try {
     trackRead = "populated";
     payoutRead = "populated";
     fixture.invalidate(fixture.artist.id);
-    const priorReads = fixture.calls.filter(call => ["/rest/v1/tracks", "/rest/v1/rpc/get_own_artist_finance"].includes(call.path)).length;
+    const privateReads = ["/rest/v1/tracks", "/rest/v1/rpc/get_own_artist_finance", "/rest/v1/rpc/read_completed_artist_account_rights"];
+    const priorReads = fixture.calls.filter(call => privateReads.includes(call.path)).length;
     for (const route of ["rights-holders", "payout-settings"]) {
       await go(route);
       await page.waitForURL(/\/login/);
       assert.doesNotMatch(await page.content(), /Synthetic Holder|synthetic-payout@fixture.invalid/);
     }
-    const finalReads = fixture.calls.filter(call => ["/rest/v1/tracks", "/rest/v1/rpc/get_own_artist_finance"].includes(call.path)).length;
+    const finalReads = fixture.calls.filter(call => privateReads.includes(call.path)).length;
     assert.equal(finalReads, priorReads);
   });
   assert.deepEqual(pageErrors, []);

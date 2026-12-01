@@ -25,6 +25,7 @@ import { getArtistOnboardingState } from "@/services/auth/onboarding";
 import { deleteOwnAvatar } from "@/services/storage/avatar-cleanup";
 import { createAdminSupabaseClient } from "@/services/supabase/admin";
 import {
+  artistLicensingSchema,
   assertArtistStepTransition,
   parseArtistOnboardingVersion,
   getArtistStepIndex,
@@ -70,6 +71,7 @@ import {
   type ForgotPasswordActionState
 } from "@/services/auth/auth-flow";
 import { buildBuyerProfileUpsert } from "@/services/auth/buyer-onboarding";
+import { requireActiveArtistAccount } from "@/services/artist/account";
 import type { Database } from "@/types/database";
 import type { SessionUser, UserRole } from "@/types/models";
 
@@ -736,16 +738,16 @@ export async function saveArtistProfileAction(formData: FormData) {
   let uncertain = false;
   try {
     if (!hasSupabaseEnv || env.demoMode) throw new Error("Profile editing requires configured authentication.");
+    await requireActiveArtistAccount(user.id);
     const expected = parseArtistOnboardingVersion(formData.get("onboardingVersion"));
     const basics = parseArtistBasics(formData), profile = parseArtistProfile(formData);
-    const preferences = parseArtistLicensing(formData).defaultLicensingPreferences || "";
-    const identity = parseArtistIdentity(formData), declarations = parseArtistDeclarations(formData);
+    const identity = parseArtistIdentity(formData);
     uploaded = await uploadArtistAvatarIfPresent(user.id, formData);
     const client = getTrustedRoleMutationClient(); uncertain = true;
-    const { error } = await client.rpc("save_artist_account_step", {
-      p_actor: user.id, p_expected: expected, p_step: "edit",
-      p_public: { ...basics, ...profile, defaultLicensingPreferences: preferences } as import("@/types/database").Json,
-      p_private: { identity, declarations } as import("@/types/database").Json,
+    const { error } = await client.rpc("save_completed_artist_account", {
+      p_actor: user.id, p_expected: expected, p_scope: "profile",
+      p_public: { ...basics, ...profile } as import("@/types/database").Json,
+      p_private: { identity } as import("@/types/database").Json,
       p_avatar: uploaded?.path || null, p_remove_avatar: formData.get("removeAvatar") === "on",
       p_notice_version: String(formData.get("noticeVersion") || ""), p_accept: formData.get("acceptNotice") === "on"
     });
@@ -759,6 +761,34 @@ export async function saveArtistProfileAction(formData: FormData) {
     redirect("/artist/profile?error=" + encodeURIComponent(getArtistSaveErrorMessage(error)));
   }
   redirect("/artist/profile?saved=1");
+}
+
+export async function saveArtistAccountRightsAction(formData: FormData) {
+  const user = await requireAuthenticatedUser("artist");
+  try {
+    await requireActiveArtistAccount(user.id);
+    const expected = parseArtistOnboardingVersion(formData.get("onboardingVersion"));
+    if (formData.getAll("collaboratorName").length !== formData.getAll("collaboratorRole").length) {
+      throw { code: "22023" };
+    }
+    const declarations = parseArtistDeclarations(formData);
+    const defaultLicensingPreferences = artistLicensingSchema.shape.defaultLicensingPreferences
+      .parse(formData.get("defaultLicensingPreferences"));
+    const { error } = await getTrustedRoleMutationClient().rpc("save_completed_artist_account", {
+      p_actor: user.id, p_expected: expected, p_scope: "rights",
+      p_public: { defaultLicensingPreferences },
+      p_private: { declarations }
+    });
+    if (error) throw error;
+  } catch (error) {
+    unstable_rethrow(error);
+    const code = (error as { code?: string } | null)?.code;
+    const message = code === "PT409" ? "Your account changed. Reload before saving again."
+      : code === "22023" || error instanceof ZodError ? "Review the account rights fields and try again."
+      : "We could not save account rights. Reload to check your saved changes before trying again.";
+    redirect("/artist/rights-holders?error=" + encodeURIComponent(message));
+  }
+  redirect("/artist/rights-holders?saved=1");
 }
 
 export async function saveBuyerOnboardingStepAction(formData: FormData) {

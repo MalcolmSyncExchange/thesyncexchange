@@ -10,7 +10,6 @@ import {
   Globe2,
   Link2,
   LockKeyhole,
-  Music2,
   UserRound,
   type LucideIcon,
 } from "lucide-react";
@@ -23,14 +22,13 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { saveArtistProfileAction } from "@/services/auth/actions";
 import type { ArtistOnboardingValues } from "@/services/auth/onboarding";
-import { ArtistIdentityFields, ArtistDeclarationFields, ArtistNoticeField } from "./artist-account-fields";
+import { ArtistIdentityFields, ArtistNoticeField } from "./artist-account-fields";
 import styles from "./artist-profile-editor.module.css";
 
 const sections = [
   { id: "public-profile", title: "Public profile", icon: Globe2 },
   { id: "public-links", title: "Public links", icon: Link2 },
   { id: "private-account", title: "Private account", icon: LockKeyhole },
-  { id: "rights-declarations", title: "Rights declarations", icon: Music2 },
   { id: "account-acknowledgment", title: "Account acknowledgment", icon: FileCheck2 },
 ] as const;
 
@@ -46,14 +44,12 @@ function ProfileSection({
   title,
   icon: Icon,
   description,
-  help,
   children,
 }: {
   id: string;
   title: string;
   icon: LucideIcon;
   description?: string;
-  help?: string;
   children: ReactNode;
 }) {
   return (
@@ -61,7 +57,7 @@ function ProfileSection({
       <header className={styles.sectionHeader}>
         <span className={styles.sectionIcon}><Icon aria-hidden="true" /></span>
         <div>
-          <div className="flex items-center gap-1"><h2 id={`${id}-heading`}>{title}</h2>{help && <ArtistInfo label={`About ${title.toLowerCase()}`} compact>{help}</ArtistInfo>}</div>
+          <h2 id={`${id}-heading`}>{title}</h2>
           {description && <p>{description}</p>}
         </div>
       </header>
@@ -118,7 +114,7 @@ export function ArtistProfileEditor({
       <header className={styles.pageHeader}>
         <div>
           <div className="flex items-center gap-1"><h1 data-artist-page-title="prominent">Artist Profile</h1>
-            <ArtistInfo label="About profile visibility">The public sections are shown in Buyer Preview. Account details, declarations and licensing preferences are private.</ArtistInfo></div>
+            <ArtistInfo label="About profile visibility">The public sections are shown in Buyer Preview. Account details and acknowledgments are private.</ArtistInfo></div>
           <p>Manage how buyers see you and update your private account details.</p>
         </div>
         <div className={styles.headerActions}>
@@ -162,6 +158,7 @@ export function ArtistProfileEditor({
               <ul>
                 <li><Link href="/artist/account-security">Account Security <ArrowUpRight aria-hidden="true" /></Link></li>
                 <li><Link href="/artist/payout-settings">Payout Settings <ArrowUpRight aria-hidden="true" /></Link></li>
+                <li><Link href="/artist/rights-holders#account-declarations">Rights Holders <ArrowUpRight aria-hidden="true" /></Link></li>
               </ul>
             </nav>
           </aside>
@@ -224,15 +221,7 @@ export function ArtistProfileEditor({
               <div className={styles.sharedFields}><ArtistIdentityFields values={values} /></div>
             </ProfileSection>
 
-            <ProfileSection {...sections[3]} help="These private declarations describe which recording and composition rights you control or represent. Each track still needs its own ownership and permissions review.">
-              <div className={styles.sharedFields}><ArtistDeclarationFields values={values} /></div>
-              <div className={styles.field}>
-                <Label htmlFor="defaultLicensingPreferences">Licensing preferences <span>(optional, private)</span></Label>
-                <Textarea id="defaultLicensingPreferences" name="defaultLicensingPreferences" maxLength={3000} defaultValue={values.defaultLicensingPreferences} rows={3} />
-              </div>
-            </ProfileSection>
-
-            <ProfileSection {...sections[4]}>
+            <ProfileSection {...sections[3]}>
               <div className={styles.sharedFields}><ArtistNoticeField accepted={values.noticeAccepted} /></div>
             </ProfileSection>
           </div>

@@ -50,9 +50,9 @@ test('database locator requires live Buyer session, approved current preview, pr
   }finally{await db.close();}
 });
 
-test('candidate reservation and abandonment preserve the exact published Buyer waveform locator',async()=>{
+test('candidate abandonment and saved clip draft preserve the exact published Buyer waveform locator',async()=>{
   const db=await fixture();try{
-    const {artist,revision}=await import('./helpers/music-uploads-fixture.mjs');
+    const {artist,completeNext,revision}=await import('./helpers/music-uploads-fixture.mjs');
     configureSyntheticPreview(db,{waveformBytes:48512});await published(db);
     const session=randomUUID();await db.query('insert into auth.sessions(id,user_id) values($1,$2)',[session,ids.buyer]);
     const args=[ids.buyer,session,ids.live];
@@ -67,5 +67,71 @@ test('candidate reservation and abandonment preserve the exact published Buyer w
     assert.deepEqual(await service(db,'marketplace_waveform_locator',args),before);
     await artist(db,'media_edit_candidate_abandon',[submission,candidate.asset_id,await revision(db,submission)]);
     assert.deepEqual(await service(db,'marketplace_waveform_locator',args),before);
+    await db.exec('update submission_media.capabilities set worker_enabled=true');
+    const master=(await db.query(`select a.id,encode(a.sha256,'hex') sha256
+      from submission_media.submissions s join submission_media.assets a on a.id=s.working_master_id where s.id=$1`,[submission])).rows[0];
+    const clip=await artist(db,'media_edit_saved_preview',[submission,master.id,10000,40000,await revision(db,submission),randomUUID()]);
+    await completeNext(db,{sourceMedia:{sha256:master.sha256}});
+    assert.deepEqual(await service(db,'marketplace_waveform_locator',args),before);
+    const waveform=(await db.query("select id from submission_media.assets where source_asset_id=$1 and kind='waveform'",[master.id])).rows[0].id;
+    await artist(db,'media_edit_saved_commit',[submission,master.id,waveform,clip.asset_id,null,'draft',await revision(db,submission),randomUUID()]);
+    assert.deepEqual(await service(db,'marketplace_waveform_locator',args),before);
+  }finally{await db.close();}
+});
+
+test('published master draft reloads privately and review fails closed without changing either Buyer locator',async()=>{
+  const db=await fixture();try{
+    const {artist,completeNext,revision}=await import('./helpers/music-uploads-fixture.mjs');
+    configureSyntheticPreview(db,{waveformBytes:48512});await published(db);
+    await db.exec('update submission_media.capabilities set reservations_enabled=true,worker_enabled=true,foundation_reads_enabled=true');
+    const submission=(await db.query('select id from submission_media.submissions where track_id=$1',[ids.live])).rows[0].id;
+    await db.query(`insert into submission_media.upload_files(asset_id,submission_id,role,label)
+      select working_master_id,id,'master','Fixture master' from submission_media.submissions where id=$1`,[submission]);
+    const session=randomUUID();
+    await db.query('insert into auth.sessions(id,user_id) values($1,$2)',[session,ids.buyer]);
+    const args=[ids.buyer,session,ids.live];
+    const locators=async()=>[
+      await service(db,'marketplace_preview_locator',[...args,'preview']),
+      await service(db,'marketplace_waveform_locator',args)
+    ];
+    const before=await locators();
+    const snapshot=()=>artist(db,'media_edit_track_snapshot',[ids.live]);
+    const previous=await snapshot();
+    const master=await artist(db,'media_edit_candidate_reserve',[submission,'source_master','Replacement.wav',100,await revision(db,submission),randomUUID()]);
+    assert.deepEqual(await locators(),before);
+    await db.query(`insert into storage.objects(bucket_id,name,owner_id,version,metadata)
+      select bucket,object_path,$2,$3,'{"size":100}'::jsonb from submission_media.assets where id=$1`,[master.asset_id,ids.a,randomUUID()]);
+    await artist(db,'media_edit_candidate_upload',[submission,master.asset_id,true]);
+    await completeNext(db);
+    await completeNext(db);
+    const preview=await artist(db,'media_edit_candidate_preview',[submission,master.asset_id,0,30000,await revision(db,submission),randomUUID()]);
+    await completeNext(db);
+    assert.deepEqual(await locators(),before);
+    const read=()=>artist(db,'media_edit_saved_read',[submission]);
+    const pending=await read();
+    assert.equal(pending.published_replacement_review,'unavailable');
+    const waveform=pending.candidates.find(c=>c.asset.id===master.asset_id).waveform.id;
+    const pkg=[submission,master.asset_id,waveform,preview.asset_id,null];
+    await assert.rejects(artist(db,'media_edit_candidate_commit',[...pkg,'review',pending.revision,randomUUID()]),
+      {code:'55000',message:'PUBLISHED_REPLACEMENT_REVIEW_UNAVAILABLE'});
+    assert.deepEqual(await locators(),before);
+    const command=[...pkg,'draft',pending.revision,randomUUID()];
+    const result=await artist(db,'media_edit_candidate_commit',command);
+    assert.equal(result.disposition,'published_owner_draft');
+    assert.deepEqual(await artist(db,'media_edit_candidate_commit',command),result);
+    const restored=await read();
+    assert.deepEqual(restored.published_owner_draft,{...result.package,stale:false});
+    assert.equal(restored.revision,result.revision);
+    assert.equal(await artist(db,'media_master_can_play',[submission,result.package.master]),true);
+    assert.deepEqual(await locators(),before);
+    await assert.rejects(artist(db,'media_edit_candidate_commit',[...pkg,'review',restored.revision,randomUUID()]),
+      {code:'55000',message:'PUBLISHED_REPLACEMENT_REVIEW_UNAVAILABLE'});
+    assert.equal((await read()).revision,result.revision);
+    assert.deepEqual(await locators(),before);
+    const after=await snapshot();
+    assert.deepEqual(after.saved,previous.saved);
+    assert.deepEqual(after.active,previous.active);
+    assert.equal(after.review_pending,previous.review_pending);
+    assert.deepEqual((await db.query('select catalog_private.blockers($1) as blockers',[ids.live])).rows[0].blockers,[]);
   }finally{await db.close();}
 });

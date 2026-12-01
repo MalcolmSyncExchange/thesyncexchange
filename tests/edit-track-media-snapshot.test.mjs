@@ -197,3 +197,129 @@ test('failed candidate processing can be abandoned and a fresh package saved as 
   assert.equal(after.saved.preview.id,preview.asset_id);
   assert.deepEqual(after.active,saved.active);
 }));
+
+test('saved-master clips stay private until exact draft save and can be abandoned or reused', () => withDatabase(async db => {
+  const submission = await create(db,ids.live);
+  const original = await readyPackage(db,submission,{seconds:60});
+  const before = await snapshot(db);
+  const stage = async (start,end) => {
+    const args = [submission,original.master,start,end,await revision(db,submission),randomUUID()];
+    const value = await artist(db,'media_edit_saved_preview',args);
+    assert.deepEqual(await artist(db,'media_edit_saved_preview',args),value);
+    return value;
+  };
+  const stock = await stage(0,30000);
+  assert.equal(stock.asset_id,original.preview);
+  const next = await stage(10000,40000);
+  assert.deepEqual((await snapshot(db)).saved,before.saved);
+  await completeNext(db);
+  const read = await artist(db,'media_edit_saved_read',[submission]);
+  assert.equal(read.clip.asset.id,next.asset_id);
+  assert.equal(read.clip.asset.source_id,original.master);
+  assert.equal(read.clip.stale,false);
+  assert.equal(await artist(db,'media_upload_can_play',[submission,next.asset_id]),true);
+  await assert.rejects(asActor(db,ids.admin,()=>invoke(db,'media_upload_can_play',[submission,next.asset_id])),{code:'42501'});
+  await assert.rejects(asActor(db,ids.b,()=>invoke(db,'media_edit_saved_read',[submission])),{code:'42501'});
+  await assert.rejects(artist(db,'media_accept_asset',[submission,next.asset_id,read.revision,randomUUID()]),{code:'42501'});
+  assert.ok(!(await artist(db,'media_upload_read',[submission])).derivatives.some(a=>a.id===next.asset_id));
+
+  const abandon = [submission,next.asset_id,read.revision];
+  const removed = await artist(db,'media_edit_saved_abandon',abandon);
+  assert.deepEqual(await artist(db,'media_edit_saved_abandon',abandon),removed);
+  assert.equal((await artist(db,'media_edit_saved_read',[submission])).clip,null);
+  await assert.rejects(artist(db,'media_upload_can_play',[submission,next.asset_id]),{code:'42501'});
+  assert.equal((await stage(10000,40000)).asset_id,next.asset_id);
+  const current = await artist(db,'media_edit_saved_read',[submission]);
+  const args = [submission,original.master,before.saved.waveform.id,next.asset_id,null,'draft',current.revision,randomUUID()];
+  await assert.rejects(artist(db,'media_edit_saved_commit',[...args.slice(0,5),'review',...args.slice(6)]),{code:'22023'});
+  await assert.rejects(artist(db,'media_edit_saved_commit',[...args.slice(0,6),current.revision-1,args[7]]),{code:'40001'});
+  const applied = await artist(db,'media_edit_saved_commit',args);
+  assert.deepEqual(await artist(db,'media_edit_saved_commit',args),applied);
+  const after = await snapshot(db);
+  assert.equal(applied.revision,after.revision);
+  assert.equal(after.saved.master.id,original.master);
+  assert.equal(after.saved.preview.id,next.asset_id);
+  assert.deepEqual(after.saved.selection,{start_ms:10000,end_ms:40000});
+  assert.deepEqual(after.active,before.active);
+  assert.equal(after.review_pending,before.review_pending);
+  assert.equal((await artist(db,'media_edit_saved_read',[submission])).clip,null);
+}));
+
+test('artwork-only and combined saved-media draft saves preserve active assets and review status', () => withDatabase(async db => {
+  const submission = await create(db,ids.live);
+  const original = await readyPackage(db,submission,{seconds:60});
+  const before = await snapshot(db);
+  const readyArtwork = async () => {
+    const art = await reserveCandidate(db,submission,'artwork',await revision(db,submission),randomUUID());
+    await uploadedCandidate(db,submission,art.asset_id);
+    await completeNext(db);
+    return art.asset_id;
+  };
+  const art = await readyArtwork();
+  const result = await artist(db,'media_edit_saved_commit',[submission,null,null,null,art,'draft',await revision(db,submission),randomUUID()]);
+  const artworkOnly = await snapshot(db);
+  assert.equal(result.revision,artworkOnly.revision);
+  assert.deepEqual(artworkOnly.saved,{...before.saved,artwork:artworkOnly.saved.artwork});
+  assert.equal(artworkOnly.saved.artwork.id,art);
+  assert.deepEqual(artworkOnly.active,before.active);
+  assert.equal(artworkOnly.track_status,before.track_status);
+  assert.equal(artworkOnly.review_pending,before.review_pending);
+
+  const nextArt = await readyArtwork();
+  const nextClip = await artist(db,'media_edit_saved_preview',[submission,original.master,20000,50000,await revision(db,submission),randomUUID()]);
+  await completeNext(db);
+  const applied = await artist(db,'media_edit_saved_commit',
+    [submission,original.master,before.saved.waveform.id,nextClip.asset_id,nextArt,'draft',await revision(db,submission),randomUUID()]);
+  const after = await snapshot(db);
+  assert.equal(applied.revision,after.revision);
+  assert.equal(after.saved.artwork.id,nextArt);
+  assert.equal(after.saved.preview.id,nextClip.asset_id);
+  assert.equal(after.saved.master.id,original.master);
+  assert.deepEqual(after.active,before.active);
+  assert.equal(after.track_status,before.track_status);
+  assert.equal(after.review_pending,before.review_pending);
+}));
+
+test('empty abandoned candidates free concurrent transfer slots on both surfaces and still count daily', () => withDatabase(async db => {
+  const submission=await create(db,ids.live);
+  await readyPackage(db,submission);
+  const abandon=async candidate=>artist(db,'media_edit_candidate_abandon',[submission,candidate.asset_id,await revision(db,submission)]);
+  const stage=async()=>reserveCandidate(db,submission,'source_master',await revision(db,submission),randomUUID());
+  const empty=[];
+  for(let i=0;i<4;i++){
+    const candidate=await stage();
+    empty.push(candidate.asset_id);
+    await abandon(candidate);
+  }
+  const ordinary=await create(db);
+  assert.ok((await reserve(db,ordinary)).asset_id);
+  const candidate=await stage();
+  assert.ok(candidate.asset_id);
+  await abandon(candidate);
+  await assert.rejects(artist(db,'media_edit_candidate_upload',[submission,empty[0],false]),{code:'42501'});
+  assert.equal((await db.query(
+    'select count(*)::int as n from submission_media.edit_media_candidates where asset_id=any($1::uuid[]) and abandoned_at is not null',[empty]
+  )).rows[0].n,4);
+  // One original upload, one ordinary reservation, and 18 abandoned
+  // candidates exhaust the unchanged rolling allocation of 20.
+  for(let i=5;i<18;i++)await abandon(await stage());
+  for(const reserveAgain of [stage,()=>reserve(db,ordinary,'alternate')]){
+    await assert.rejects(reserveAgain(),{code:'54000',message:'UPLOAD_DAILY_QUOTA'});
+  }
+}));
+
+test('abandoned reservations with unobserved private objects still consume their transfer slots', () => withDatabase(async db => {
+  const submission=await create(db,ids.live);
+  await readyPackage(db,submission);
+  for(let i=0;i<4;i++){
+    const candidate=await reserveCandidate(db,submission,'source_master',await revision(db,submission),randomUUID());
+    await db.query(`insert into storage.objects(bucket_id,name,owner_id,version,metadata)
+      select bucket,object_path,$2,$3,'{"size":100}'::jsonb from submission_media.assets where id=$1`,
+    [candidate.asset_id,ids.a,randomUUID()]);
+    await artist(db,'media_edit_candidate_abandon',[submission,candidate.asset_id,await revision(db,submission)]);
+  }
+  await assert.rejects(reserveCandidate(db,submission,'source_master',await revision(db,submission),randomUUID()),
+    {code:'54000',message:'UPLOAD_TRANSFERS_FULL'});
+  const ordinary=await create(db);
+  await assert.rejects(reserve(db,ordinary),{code:'54000',message:'UPLOAD_TRANSFERS_FULL'});
+}));

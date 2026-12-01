@@ -275,8 +275,12 @@ try {
     await expect(assets.getByText("Last audio review approved")).toBeVisible();
     await expect(assets.getByText("Last saved working preview region", { exact: true })).toBeVisible();
     for (const time of ["0:12.000", "0:42.000", "0:30.000"]) await expect(assets.getByText(time, { exact: true })).toBeVisible();
-    await expect(player.getByRole("button", { name: "Listen to Public Preview", exact: true })).toBeVisible();
-    await expect(assets.getByRole("link", { name: "Open saved track preview" })).toHaveAttribute("href", detail + "/preview");
+    await expect(player.getByRole("button", { name: "Play working region", exact: true })).toBeVisible();
+    await expect(player.getByRole("button", { name: "Play generated clip", exact: true })).toBeVisible();
+    await expect(player.locator("[data-preview-handle], [title*='Drag to move']")).toHaveCount(0);
+    await expect(player.getByRole("slider", { name: "Preview region start" })).toHaveAttribute("aria-disabled", "true");
+    const savedPreview = assets.getByRole("link", { name: "Open saved Buyer Preview", exact: true });
+    await expect(savedPreview).toHaveAttribute("href", detail + "/preview");
     await expect(assets.getByRole("link", { name: "Manage artwork", exact: true })).toHaveAttribute("href", "/artist/uploads?draft=" + mediaId);
     await expect(assets.locator("input[type=file]")).toHaveCount(0);
 
@@ -309,6 +313,33 @@ try {
     await scrubber.press("Shift+ArrowRight");
     await expect(scrubber).toHaveAttribute("aria-valuenow", "10");
     assert.equal(signs, 1);
+
+    await player.getByRole("button", { name: "Play working region", exact: true }).press("Enter");
+    const pauseRegion = player.getByRole("button", { name: "Pause working region", exact: true });
+    await expect(pauseRegion).toBeVisible();
+    await expect.poll(() => player.locator("audio").evaluate(audio => audio.currentTime)).toBeGreaterThanOrEqual(12);
+    await expect(player.locator("audio")).toHaveAttribute("src", syntheticOriginalUrl);
+    await pauseRegion.press("Enter");
+
+    const generatedUrl = origin + "/api/media/" + mediaId + "/" + generated.id;
+    let generatedRequests = 0;
+    await page.route(generatedUrl, route => {
+      generatedRequests++;
+      return route.fulfill({ body: originalWav, contentType: "audio/wav" });
+    });
+    await player.getByRole("button", { name: "Play generated clip", exact: true }).press("Enter");
+    const pauseGenerated = player.getByRole("button", { name: "Pause generated clip", exact: true });
+    await expect(pauseGenerated).toBeVisible();
+    await expect.poll(() => generatedRequests).toBeGreaterThan(0);
+    await expect(player.locator("audio")).toHaveAttribute("src", new URL(generatedUrl).pathname);
+    await expect.poll(() => player.locator("audio").evaluate(audio => audio.currentTime)).toBeGreaterThan(0.1);
+    assert.equal(signs, 1);
+    await pauseGenerated.press("Enter");
+
+    await savedPreview.press("Enter");
+    await expect(page).toHaveURL(origin + detail + "/preview");
+    await expect(page.getByTestId("artist-track-buyer-preview")).toBeVisible();
+    await page.unroute(generatedUrl);
   });
 
   await check("A replacement in progress, mismatched waveform, review lock and read failure stay distinct", async () => {
@@ -368,7 +399,11 @@ try {
     await assets.getByRole("link", { name: "Manage private audio", exact: true }).click();
     await expect(page).toHaveURL(origin + "/artist/uploads?draft=" + mediaId);
     await expect(page.getByRole("heading", { name: "Submit Music", exact: true })).toBeVisible();
-    await expect(page.getByRole("region", { name: "Full recording and preview selection" })).toBeVisible();
+    const workspacePlayer = page.getByRole("region", { name: "Full recording and preview selection" });
+    await expect(workspacePlayer.getByRole("button", { name: "Play Public Preview", exact: true })).toBeVisible();
+    await expect(workspacePlayer.getByRole("button", { name: "Listen to Public Preview", exact: true })).toBeVisible();
+    await expect(workspacePlayer.locator("[data-preview-handle][title='Drag to move Public Preview']")).toHaveCount(2);
+    await expect(workspacePlayer.getByRole("slider", { name: "Preview region start" })).toHaveAttribute("tabindex", "0");
     assert.equal(fixture.calls.some(call => call.path === "/rest/v1/rpc/media_upload_reserve"), false);
   });
 
@@ -471,13 +506,52 @@ try {
     await expect(actions.getByRole("status")).toHaveText("No unsaved changes");
   });
 
+  await check("Managed review actions explain a missing saved Buyer clip and hand off by keyboard", async () => {
+    const savedClip = track.preview_file_path;
+    const count = writes.length;
+    track.preview_file_path = null;
+    try {
+      for (const [width, height, scheme] of [[1440, 1000, "light"], [390, 844, "dark"]]) {
+        await page.setViewportSize({ width, height });
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.goto(origin + edit);
+        for (const group of [actions, page.getByRole("group", { name: "Finish editing" })]) {
+          const review = group.getByRole("button", { name: "Submit for review", exact: true });
+          const saveDraft = group.getByRole("button", { name: "Save draft", exact: true });
+          const handoff = group.getByRole("link", { name: "Open audio workspace", exact: true });
+          await expect(review).toBeDisabled();
+          await expect(review).toHaveAccessibleDescription(/needs a saved Buyer clip/);
+          await expect(saveDraft).toBeEnabled();
+          await expect(handoff).toHaveAttribute("href", "/artist/uploads?draft=" + mediaId);
+          await saveDraft.focus();
+          await page.keyboard.press("Tab");
+          await expect(handoff).toBeFocused();
+          assert.ok(await handoff.evaluate(element => {
+            const rect = element.getBoundingClientRect();
+            return rect.height >= 44 && rect.left >= 0 && rect.right <= document.documentElement.clientWidth;
+          }));
+        }
+        await actions.screenshot({ path: path.join(output, `review-unavailable-${width}-${scheme}.png`) });
+        assert.equal(writes.length, count);
+      }
+      await actions.getByRole("link", { name: "Open audio workspace", exact: true }).press("Enter");
+      await expect(page).toHaveURL(origin + "/artist/uploads?draft=" + mediaId);
+      assert.equal(writes.length, count);
+    } finally {
+      track.preview_file_path = savedClip;
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.emulateMedia({ colorScheme: "light" });
+    }
+  });
+
   await check("Review needs a Buyer preview, preserves returned slug navigation and does not publish", async () => {
     const preview = track.preview_file_path;
     const managed = managedState;
     managedState = null;
     track.preview_file_path = null;
     await page.goto(origin + edit);
-    await expect(assets.getByText("Submit for review in this editor requires a separate track preview file.")).toBeVisible();
+    await expect(assets.getByText("This track has no saved Buyer Preview.")).toBeVisible();
+    await expect(submit).toBeEnabled();
     const count = writes.length;
     await submit.click();
     await expect(page.getByTestId("track-preview-input")).toBeFocused();

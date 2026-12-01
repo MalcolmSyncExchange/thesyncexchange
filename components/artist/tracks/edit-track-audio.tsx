@@ -16,6 +16,7 @@ type Props = {
   legacyMaster: boolean;
   savedBuyerClip: boolean;
   buyerPreviewHref: string;
+  workspace?: string;
   artwork: ReactNode;
   legacyMasterPicker?: ReactNode;
   legacyOptions?: ReactNode;
@@ -32,8 +33,7 @@ function regionTime(ms: number) {
   return `${Math.floor(ms / 60_000)}:${((ms % 60_000) / 1_000).toFixed(3).padStart(6, "0")}`;
 }
 
-export function EditTrackAudio({ media, legacyMaster, savedBuyerClip, buyerPreviewHref, artwork, legacyMasterPicker, legacyOptions, onNavigate }: Props) {
-  const workspace = media.kind !== "legacy" && media.submission ? `/artist/uploads?draft=${media.submission}` : null;
+export function EditTrackAudio({ media, legacyMaster, savedBuyerClip, buyerPreviewHref, workspace, artwork, legacyMasterPicker, legacyOptions, onNavigate }: Props) {
   const player = media.kind === "managed" ? media.player : undefined;
 
   return (
@@ -72,7 +72,8 @@ export function EditTrackAudio({ media, legacyMaster, savedBuyerClip, buyerPrevi
                 </p>}
               {media.problem && <p role="status" className="text-sm text-muted-foreground">{media.problem}</p>}
               {player ? (
-                <RecordingPlayer key={player.source.id} submission={media.submission} {...player} readOnly preauthorize={false} />
+                <RecordingPlayer key={player.source.id} submission={media.submission} {...player} readOnly preauthorize={false}
+                  previewLabels={{ region: "working region", generated: "generated clip" }} />
               ) : media.waveformUrl ? (
                 <div className="space-y-2">
                   <ValidatedWaveform url={media.waveformUrl} format="master" label="Full recording waveform" showPlayhead={false} />
@@ -130,10 +131,10 @@ export function EditTrackAudio({ media, legacyMaster, savedBuyerClip, buyerPrevi
           )}
           {savedBuyerClip ? (
             <Button asChild variant="outline" size="lg" className="max-w-full whitespace-normal px-3">
-              <Link href={buyerPreviewHref} onNavigate={onNavigate}>Open saved track preview <ArrowUpRight aria-hidden="true" className="size-4 shrink-0" /></Link>
+              <Link href={buyerPreviewHref} onNavigate={onNavigate}>Open saved Buyer Preview <ArrowUpRight aria-hidden="true" className="size-4 shrink-0" /></Link>
             </Button>
           ) : (
-            <p className="text-sm text-muted-foreground">Submit for review in this editor requires a separate track preview file.</p>
+            <p className="text-sm text-muted-foreground">This track has no saved Buyer Preview.</p>
           )}
         </section>
         {legacyOptions && (

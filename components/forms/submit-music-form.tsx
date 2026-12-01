@@ -203,6 +203,10 @@ export function SubmitMusicForm({
   const coverArtRequired = mode === "create" && !track?.cover_art_path && !track?.cover_art_url;
   const audioFileRequired = mode === "create" && !track?.audio_file_path && !track?.audio_file_url;
   const previewFileRequired = mode === "create" || !track?.preview_file_path;
+  const audioWorkspaceHref = editMedia?.kind !== "legacy" && editMedia?.submission
+    ? `/artist/uploads?draft=${editMedia.submission}`
+    : undefined;
+  const reviewNeedsSavedClip = editing && !!editMedia && editMedia.kind !== "legacy" && previewFileRequired;
   const hasUnsavedChanges = !state.success && (isDirty || Object.values(assetNames).some(Boolean));
 
   useEffect(() => {
@@ -547,13 +551,26 @@ export function SubmitMusicForm({
           className={editing ? "whitespace-normal px-3 leading-tight" : undefined}>
           {isPending && submitMode === "draft" ? "Saving…" : editing ? "Save draft" : "Save Draft"}
         </Button>
-        <Button type="submit" size={editing ? "lg" : "default"} value="publish" variant="outline" disabled={isPending}
+        <Button type="submit" size={editing ? "lg" : "default"} value="publish" variant="outline" disabled={isPending || reviewNeedsSavedClip}
+          aria-describedby={reviewNeedsSavedClip ? `edit-review-availability-${position}` : undefined}
           className={editing ? "whitespace-normal px-3 leading-tight" : undefined}
           data-testid={position === "top" || !editing ? "track-publish-submit" : undefined}
           onClick={() => updateDiagnostics("button onClick", (current) => ({ buttonClicks: current.buttonClicks + 1 }))}>
           {isPending && submitMode === "publish" ? "Submitting…" : editing ? "Submit for review" : "Publish for Review"}
         </Button>
       </div>
+      {reviewNeedsSavedClip && (
+        <div className="flex basis-full flex-wrap items-center gap-x-3 border-t border-border pt-2 text-sm text-muted-foreground">
+          <p id={`edit-review-availability-${position}`}>Edit Track needs a saved Buyer clip before you can submit for review here.</p>
+          {audioWorkspaceHref ? (
+            <Link href={audioWorkspaceHref} onNavigate={confirmLeave} className="inline-flex min-h-11 items-center font-medium text-foreground underline underline-offset-4">
+              Open audio workspace
+            </Link>
+          ) : (
+            <Button type="button" variant="outline" size="lg" onClick={() => router.refresh()}>Check media status</Button>
+          )}
+        </div>
+      )}
     </div>
   );
 
@@ -658,7 +675,7 @@ export function SubmitMusicForm({
       description="Check your private recording, the clip buyers can hear, and the artwork that appears with the track.">
       {editing && track && editMedia ? (
         <EditTrackAudio media={editMedia} legacyMaster={Boolean(track.audio_file_path)} savedBuyerClip={Boolean(track.preview_file_path)}
-          buyerPreviewHref={`/artist/tracks/${track.slug}/preview`} onNavigate={confirmLeave}
+          buyerPreviewHref={`/artist/tracks/${track.slug}/preview`} workspace={audioWorkspaceHref} onNavigate={confirmLeave}
           artwork={<>
             <ArtworkPreview saved={track.cover_art_url} file={artworkFile} />
             {editMedia.kind === "legacy" && artworkPicker}

@@ -15,11 +15,11 @@ import styles from "./artist-workspace-shell.module.css";
 
 const artistNavigation = [
   { href: "/artist/dashboard", label: "Overview", icon: Home },
-  { href: "/artist/catalog", label: "My Catalog", icon: Music2 },
+  { href: "/artist/catalog", label: "My Tracks", icon: Music2 },
   { href: "/artist/submit", label: "Submit Music", icon: Upload },
   { href: "/artist/rights-holders", label: "Rights Holders", icon: Users },
-  { href: "/artist/licenses", label: "Licensing Activity", icon: ReceiptText },
-  { href: "/artist/earnings", label: "Finances", icon: CreditCard },
+  { href: "/artist/licenses", label: "Licenses", icon: ReceiptText },
+  { href: "/artist/earnings", label: "Earnings", icon: CreditCard },
   { href: "/artist/payout-settings", label: "Payout Settings", icon: CreditCard }
 ];
 
@@ -51,7 +51,7 @@ function AccountLinks({ pathname, onNavigate, kind }: { pathname: string; onNavi
       {kind === "artist" ? <Link href="/artist/profile" onClick={onNavigate} aria-current={pathname === "/artist/profile" ? "page" : undefined}><UserRound aria-hidden="true" size={20} />Profile</Link> : null}
       <Link href={kind === "artist" ? "/artist/account-security" : "/account/security"} onClick={onNavigate}
         aria-current={kind === "artist" && pathname === "/artist/account-security" ? "page" : undefined}>
-        <Settings aria-hidden="true" size={20} />{kind === "artist" ? "Account Security" : "Account security"}
+        <Settings aria-hidden="true" size={20} />{kind === "artist" ? "Security" : "Account security"}
       </Link>
       <form action={logoutAction}><button type="submit"><LogOut aria-hidden="true" size={20} />Log out</button></form>
     </div>;

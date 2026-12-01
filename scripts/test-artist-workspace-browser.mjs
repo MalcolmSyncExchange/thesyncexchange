@@ -422,12 +422,12 @@ try {
     await page.getByRole("button", { name: "Open artist navigation" }).focus();
     await page.keyboard.press("Enter");
     const nav = page.getByRole("navigation", { name: "Artist workspace" });
-    for (const title of ["My Catalog", "Submit Music", "Rights Holders", "Licensing Activity", "Payout Settings"]) {
+    for (const title of ["My Tracks", "Submit Music", "Rights Holders", "Licenses", "Payout Settings"]) {
       const item = nav.getByRole("link", { name: title, exact: true });
       await expect(item).toBeVisible();
       assert.ok(await item.evaluate(link => Number(getComputedStyle(link).fontWeight) >= 650));
     }
-    await nav.getByRole("link", { name: "Licensing Activity" }).focus();
+    await nav.getByRole("link", { name: "Licenses", exact: true }).focus();
     await page.keyboard.press("Enter");
     await expect(heading(page, "Licensing Activity")).toBeVisible();
     const info = page.getByRole("button", { name: "About Licensing Activity" });
@@ -445,6 +445,61 @@ try {
     assert.ok(tip.x >= 0 && tip.x + tip.width <= 390);
     await info.tap();
     await expect(page.getByRole("tooltip")).toBeHidden();
+  });
+  await check("Artist sidebar and mobile drawer preserve link order, destinations and selected states", async () => {
+    const expected = [
+      ["Overview", "/artist/dashboard"],
+      ["My Tracks", "/artist/catalog"],
+      ["Submit Music", "/artist/submit"],
+      ["Rights Holders", "/artist/rights-holders"],
+      ["Licenses", "/artist/licenses"],
+      ["Earnings", "/artist/earnings"],
+      ["Payout Settings", "/artist/payout-settings"],
+      ["Profile", "/artist/profile"],
+      ["Security", "/artist/account-security"],
+      ["Log out", null],
+    ];
+    const changed = [
+      ["My Tracks", "/artist/catalog", "Your music, organized."],
+      ["Licenses", "/artist/licenses", "Licensing Activity"],
+      ["Earnings", "/artist/earnings", "Finances"],
+      ["Security", "/artist/account-security", "Account Security"],
+    ];
+    const drawer = page.getByRole("dialog", { name: "Artist workspace", exact: true });
+    const sidebar = page.locator("aside").filter({ has: page.getByRole("navigation", { name: "Artist workspace", exact: true }) });
+
+    for (const { width, height, mobile } of [{ width: 1440, height: 1000, mobile: false }, { width: 390, height: 844, mobile: true }]) {
+      await page.setViewportSize({ width, height });
+      await go("dashboard");
+      const menu = mobile ? drawer : sidebar;
+      const openMenu = async () => {
+        if (mobile) await page.getByRole("button", { name: "Open artist navigation" }).click();
+        await expect(menu).toBeVisible();
+      };
+      const expectSelected = async (label, href) => {
+        const selected = menu.locator('[aria-current="page"]');
+        await expect(selected).toHaveCount(1);
+        await expect(selected).toHaveText(label);
+        await expect(selected).toHaveAttribute("href", href);
+      };
+
+      await openMenu();
+      const entries = await menu.locator('a[href^="/artist/"], button[type="submit"]').evaluateAll(nodes =>
+        nodes.map(node => [node.textContent.trim(), node.getAttribute("href")]));
+      assert.deepEqual(entries, expected);
+      await expectSelected("Overview", "/artist/dashboard");
+
+      for (const [label, href, pageHeading] of changed) {
+        await menu.getByRole("link", { name: label, exact: true }).click();
+        await expect(page).toHaveURL(origin + href);
+        await expect(heading(page, pageHeading)).toBeVisible();
+        if (mobile) await expect(drawer).toBeHidden();
+        await openMenu();
+        await expectSelected(label, href);
+      }
+      await page.screenshot({ path: path.join(output, "artist-navigation-" + width + ".png") });
+      if (mobile) await page.getByRole("button", { name: "Close artist navigation" }).click();
+    }
   });
   await check("Profile saves through the existing action and Buyer Preview only shows public fields", async () => {
     await go("profile");

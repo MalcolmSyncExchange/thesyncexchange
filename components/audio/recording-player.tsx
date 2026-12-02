@@ -11,10 +11,10 @@ import type {PreviewSaveStatus} from '@/lib/media/preview-autosave.mjs';
 import styles from './waveform-player.module.css';
 
 type Mode='full'|'selection'|'generated';
-type Props={submission:string;source:ArtistMediaAsset;waveformUrl:string;fallbackEnvelope?:Envelope;selection:{start_ms:number|null;end_ms:number|null};preview?:ArtistMediaAsset;readOnly?:boolean;disabled?:boolean;processingPaused?:boolean;initialStartMs?:number;onSelectionDirty?:(dirty:boolean)=>void;onRegionChange?:(source:string,start:number,end:number)=>void;saveStatus?:PreviewSaveStatus;onRetrySave?:()=>void;initialPosition?:number;presentation?:'admin-review';preauthorize?:boolean};
+type Props={submission:string;source:ArtistMediaAsset;waveformUrl:string;fallbackEnvelope?:Envelope;selection:{start_ms:number|null;end_ms:number|null};preview?:ArtistMediaAsset;readOnly?:boolean;disabled?:boolean;processingPaused?:boolean;initialStartMs?:number;onSelectionDirty?:(dirty:boolean)=>void;onRegionChange?:(source:string,start:number,end:number)=>void;saveStatus?:PreviewSaveStatus;onRetrySave?:()=>void;initialPosition?:number;presentation?:'admin-review';preauthorize?:boolean;previewLabels?:{region:string;generated:string};manualSelection?:boolean};
 const stamp=(seconds:number,precise=false)=>{const n=Number.isFinite(seconds)?Math.max(0,seconds):0;return `${Math.floor(n/60)}:${(precise?(n%60).toFixed(3):String(Math.floor(n%60))).padStart(precise?6:2,'0')}`;};
 
-export function RecordingPlayer({submission,source,waveformUrl,fallbackEnvelope,selection,preview,readOnly=false,disabled=false,processingPaused=false,initialStartMs,onSelectionDirty,onRegionChange,saveStatus,onRetrySave,initialPosition=0,presentation,preauthorize=true}:Props){
+export function RecordingPlayer({submission,source,waveformUrl,fallbackEnvelope,selection,preview,readOnly=false,disabled=false,processingPaused=false,initialStartMs,onSelectionDirty,onRegionChange,saveStatus,onRetrySave,initialPosition=0,presentation,preauthorize=true,previewLabels,manualSelection=false}:Props){
  const durationUs=source.duration_us!,duration=durationUs/1e6;
  const [start,setStart]=useState(()=>previewSelection(durationUs,initialStartMs??selection.start_ms??0).startMs);
  const [retainSaved,setRetainSaved]=useState(initialStartMs===undefined);
@@ -101,32 +101,39 @@ export function RecordingPlayer({submission,source,waveformUrl,fallbackEnvelope,
  const active=(m:Mode)=>mode===m&&(playing||loading);
  const adminReview=presentation==='admin-review';
  const warmPlayback=preauthorize?session.warm:undefined;
+ const dragHint=manualSelection?'Drag to move the staged region':'Drag to move Public Preview';
+ const selectionLabel=previewLabels
+  ? `${active('selection')?'Pause':'Play'} ${previewLabels.region}`
+  : active('selection')?'Pause Public Preview':'Play Public Preview';
+ const generatedLabel=previewLabels
+  ? `${active('generated')?'Pause':'Play'} ${previewLabels.generated}`
+  : active('generated')?'Pause Public Preview':'Listen to Public Preview';
  return <section className={adminReview?`${styles.player} ${styles.adminReview}`:styles.player} aria-label={adminReview?'Review audio':'Full recording and preview selection'}>
   <div className={styles.heading}>{adminReview?<h2 className={styles.title}>Review audio</h2>:<div><p className={styles.eyebrow}>The Sync Exchange · Listening room</p><h3 className={styles.title}>Your recording</h3></div>}<span className={styles.badge}>Private master</span></div>
   <audio ref={audio} crossOrigin="anonymous" preload="none" aria-label="Private recording playback" onPlaying={()=>{setPlaying(true);setLoading(false);scheduleEnd();}} onPause={()=>{setPlaying(false);if(endTimer.current)clearTimeout(endTimer.current);}} onEnded={()=>{setPlaying(false);update();}} onTimeUpdate={update} onSeeking={()=>{update();scheduleEnd();}} onWaiting={()=>{if(!audio.current?.paused)setLoading(true);}} onCanPlay={()=>setLoading(false)} onError={()=>{stop();setPlaying(false);session.clear();setError('Audio unavailable. Retry playback or use the generated AAC preview when ready.');}}/>
   <div ref={wave} className={styles.recordingTimeline} role="group" aria-label="Waveform timeline" onPointerDown={seekDown} onPointerMove={e=>{if(seekPointer.current===e.pointerId)seekAt(e);}} onPointerUp={seekEnd} onPointerCancel={seekEnd} onLostPointerCapture={()=>{seekPointer.current=null;}}>
    <div className={styles.waveformSeek} role="slider" tabIndex={0} aria-label="Recording playback position" aria-valuemin={0} aria-valuemax={duration} aria-valuenow={position} aria-valuetext={`${stamp(position)} of ${stamp(Math.round(duration))}`} onKeyDown={timelineKey}/>
    <ValidatedWaveform url={waveformUrl} format="master" label="Full recording waveform" progress={position/duration} showPlayhead={false} fallbackEnvelope={fallbackEnvelope}/>
-   <div data-preview-region className={styles.selectionOverlay} role="slider" tabIndex={readOnly||disabled?-1:0} aria-label="Preview region start" aria-disabled={readOnly||disabled} aria-valuemin={0} aria-valuemax={region.maxStartMs/1000} aria-valuenow={region.startMs/1000} aria-valuetext={`${stamp(region.startMs/1000,true)} to ${stamp(fullShort?duration:region.endMs/1000,true)}`} onKeyDown={regionKey} style={{left:`${region.startMs/1000/duration*100}%`,width:`${(fullShort?duration:(region.endMs-region.startMs)/1000)/duration*100}%`,cursor:readOnly||disabled?'default':undefined}} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerEnd} onPointerCancel={pointerEnd} onLostPointerCapture={()=>{drag.current=null;}}><div data-preview-handle className={styles.selectionHandle} title="Drag to move Public Preview"/><div data-preview-handle className={styles.selectionHandle} title="Drag to move Public Preview"/></div>
+   <div data-preview-region className={styles.selectionOverlay} role="slider" tabIndex={readOnly||disabled?-1:0} aria-label="Preview region start" aria-disabled={readOnly||disabled} aria-valuemin={0} aria-valuemax={region.maxStartMs/1000} aria-valuenow={region.startMs/1000} aria-valuetext={`${stamp(region.startMs/1000,true)} to ${stamp(fullShort?duration:region.endMs/1000,true)}`} onKeyDown={regionKey} style={{left:`${region.startMs/1000/duration*100}%`,width:`${(fullShort?duration:(region.endMs-region.startMs)/1000)/duration*100}%`,cursor:readOnly||disabled?'default':undefined}} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerEnd} onPointerCancel={pointerEnd} onLostPointerCapture={()=>{drag.current=null;}}>{!readOnly&&<><div data-preview-handle className={styles.selectionHandle} title={dragHint}/><div data-preview-handle className={styles.selectionHandle} title={dragHint}/></>}</div>
    <div className={styles.recordingPlayhead} style={{left:`${position/duration*100}%`}} aria-hidden="true"/>
   </div>
   <div className={styles.controls}>
    <button type="button" className={styles.modeButton} disabled={loading&&!active('full')} aria-pressed={active('full')} onPointerEnter={warmPlayback} onFocus={warmPlayback} onClick={()=>void play('full')}>{active('full')?<Pause aria-hidden/>:<Play aria-hidden/>}{active('full')?'Pause Full Track':'Play Full Track'}</button>
-   <button type="button" className={styles.modeButton} disabled={loading&&!active('selection')} aria-pressed={active('selection')} onPointerEnter={warmPlayback} onFocus={warmPlayback} onClick={()=>void play('selection')}>{active('selection')?<Pause aria-hidden/>:<Play aria-hidden/>}{active('selection')?'Pause Public Preview':'Play Public Preview'}</button>
+   <button type="button" className={styles.modeButton} disabled={loading&&!active('selection')} aria-pressed={active('selection')} onPointerEnter={warmPlayback} onFocus={warmPlayback} onClick={()=>void play('selection')}>{active('selection')?<Pause aria-hidden/>:<Play aria-hidden/>}{selectionLabel}</button>
    <p className={styles.time}>{stamp(position)} <span>/ {stamp(Math.round(duration))}</span></p>
    <div className={styles.sound}><button type="button" className={styles.mute} aria-label={muted?'Unmute recording':'Mute recording'} onClick={()=>setMuted(!muted)}>{muted?<VolumeX aria-hidden/>:<Volume2 aria-hidden/>}</button><input className={styles.volume} aria-label="Recording volume" type="range" min="0" max="1" step="0.01" value={muted?0:volume} onChange={e=>{setMuted(false);setVolume(Number(e.target.value));}}/></div>
   </div>
-  <p role="status" className={styles.status}>{loading?'Loading private audio…':mode==='generated'?'Generated Public Preview · AAC':mode==='selection'?'Public Preview audition · selected master region':'Full-track playback · private'}</p>
+  <p role="status" className={styles.status}>{loading?'Loading private audio…':mode==='generated'?(previewLabels?'Generated clip · AAC':'Generated Public Preview · AAC'):mode==='selection'?(previewLabels?'Working region audition · private master':'Public Preview audition · selected master region'):'Full-track playback · private'}</p>
   {error?<p role="alert" className={styles.status}>{error}</p>:null}
   <div className={styles.previewFooter}>
-   <p className={styles.status}>Public Preview · {stamp(region.startMs/1000,true)}–{stamp(fullShort?duration:region.endMs/1000,true)} · {readOnly?'Saved region':saveStatus?.error?'Not saved':dirty||saveStatus?.dirty||saveStatus?.saving?'Saving position…':'Position saved'}</p>
-   {!readOnly?<p className={styles.status}>Choose the 30 seconds you want people to hear. Your selection saves automatically.</p>:null}
-   {!readOnly&&saveStatus?.error?<div role="alert" className={styles.status}><p>{saveStatus.error} Your latest position is retained on this device.</p><button type="button" className={styles.modeButton} onClick={onRetrySave}>Retry saving position</button></div>:null}
+   <p className={styles.status}>{manualSelection?'Staged preview region':previewLabels?'Working preview region':'Public Preview'} · {stamp(region.startMs/1000,true)}–{stamp(fullShort?duration:region.endMs/1000,true)} · {readOnly?'Saved region':manualSelection?(currentPreview?'Staged clip ready':'Selection for this draft'):saveStatus?.error?'Not saved':dirty||saveStatus?.dirty||saveStatus?.saving?'Saving position…':'Position saved'}</p>
+   {!readOnly&&!manualSelection?<p className={styles.status}>Choose the 30 seconds you want people to hear. Your selection saves automatically.</p>:null}
+   {!readOnly&&!manualSelection&&saveStatus?.error?<div role="alert" className={styles.status}><p>{saveStatus.error} Your latest position is retained on this device.</p><button type="button" className={styles.modeButton} onClick={onRetrySave}>Retry saving position</button></div>:null}
    {!serverCompatible?<p role="status" className={styles.status}>Full-track playback is available. This short recording needs an exact-length preview update before it can be submitted.</p>:null}
    {currentPreview?<div className={styles.generated}>
-    <button type="button" className={styles.modeButton} disabled={loading&&!active('generated')} aria-pressed={active('generated')} onClick={()=>void play('generated')}>{active('generated')?'Pause Public Preview':'Listen to Public Preview'}</button>
+    <button type="button" className={styles.modeButton} disabled={loading&&!active('generated')} aria-pressed={active('generated')} onClick={()=>void play('generated')}>{generatedLabel}</button>
 
-   </div>:!readOnly?<p role="status" className={styles.status}>{processingPaused?'Your recording is safe. Public Preview processing is waiting for available capacity.':dirty||saveStatus?.dirty?'Saving your position before preparing the Public Preview.':'Your Public Preview will be prepared automatically when you continue.'}</p>:null}
+   </div>:!readOnly&&!manualSelection?<p role="status" className={styles.status}>{processingPaused?'Your recording is safe. Public Preview processing is waiting for available capacity.':dirty||saveStatus?.dirty?'Saving your position before preparing the Public Preview.':'Your Public Preview will be prepared automatically when you continue.'}</p>:null}
   </div>
  </section>;
 }

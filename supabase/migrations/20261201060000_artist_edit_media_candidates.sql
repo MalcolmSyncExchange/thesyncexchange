@@ -219,7 +219,12 @@ do $patch$
 declare body text; anchor text:='exists(select 1 from submission_media.assets a join submission_media.upload_files f on f.asset_id=coalesce(a.source_asset_id,a.id) where a.id=x.asset_id and f.submission_id=s.id and f.retired_at is null)';
 begin
   body:=pg_get_functiondef('submission_media.do_admit(uuid,uuid,text)'::regprocedure);
-  if position(anchor in body)=0 then raise exception 'Unexpected fenced worker admission contract'; end if;
+  -- December admission requires the signed master to occupy an ordinary slot.
+  -- Candidate staging must never become an alternate December binding.
+  if md5(body)='b205934f3d7c9e972b33648efc6f9568' then return; end if;
+  if md5(body) is distinct from '74d87e3ff27068d63751be729f1daebb' or position(anchor in body)=0 then
+    raise exception 'Unexpected fenced worker admission contract';
+  end if;
   execute replace(body,anchor,'('||anchor||' or exists(
     select 1 from submission_media.assets a join submission_media.edit_media_candidates staged_candidate
       on staged_candidate.asset_id=coalesce(a.source_asset_id,a.id) and staged_candidate.submission_id=a.submission_id

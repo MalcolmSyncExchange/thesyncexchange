@@ -300,10 +300,32 @@ $text$||anchor);
     or exists(select 1 from submission_media.submissions cs where cs.id=jobs.submission_id
       and submission_media.edit_media_clip_playable(cs.owner_id,cs.id,jobs.asset_id))) and');
 
+  perform pg_advisory_xact_lock(731003,4);
   body:=pg_get_functiondef('submission_media.do_admit(uuid,uuid,text)'::regprocedure);
-  anchor:='and x.job_type in';
-  if position(anchor in body)=0 then raise exception 'Unexpected fenced clip claim contract'; end if;
-  execute replace(body,anchor,'and submission_media.edit_media_clip_playable(s.owner_id,s.id,x.asset_id) '||anchor);
+  if md5(body)='b205934f3d7c9e972b33648efc6f9568' then
+    perform 1 from submission_media.do_control where singleton and enabled is false for update;
+    if not found
+      or exists (select 1 from submission_media.do_runs where state = 'issued')
+      or exists (select 1 from submission_media.december_window where closed_at is null and expires_at > clock_timestamp()) then
+      raise exception 'December worker admission must be suspended';
+    end if;
+    -- Exclude private, unsaved clips even when their sample bounds match the
+    -- signed tuple. Keep the ordinary slot, exact stage and expiry checks.
+    anchor:='and x.created_at>=w.cutoff';
+    execute replace(body,anchor,'and not submission_media.edit_media_clip_hidden(a.id) '||anchor);
+    body:=pg_get_functiondef(to_regprocedure('submission_media.december_assert_live(uuid,uuid)'));
+    if md5(body) is distinct from 'f65161b80ed2f4173918ecb5b9f595a0' then
+      raise exception 'Unexpected December live authority contract';
+    end if;
+    anchor:='and j.created_at>=w.cutoff';
+    execute replace(body,anchor,'and not submission_media.edit_media_clip_hidden(a.id) '||anchor);
+  else
+    anchor:='and x.job_type in';
+    if md5(body) is distinct from 'fe4870a8fcde0bbb5869a6b335190ad4' or position(anchor in body)=0 then
+      raise exception 'Unexpected fenced clip claim contract';
+    end if;
+    execute replace(body,anchor,'and submission_media.edit_media_clip_playable(s.owner_id,s.id,x.asset_id) '||anchor);
+  end if;
 end
 $patch$;
 

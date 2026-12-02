@@ -364,15 +364,15 @@
     },
     {
       "file": "20261201050000_artist_edit_media_snapshot.sql",
-      "sha256": "fbb782f643529347dca26f4e0034d9e7aa6329633c2bd3e4a537be3caec6c4cc"
+      "sha256": "edb49a975d86df1f35a5fcbe6883f49dcb41c687f7964bcffa481b3e38f7f7b0"
     },
     {
       "file": "20261201060000_artist_edit_media_candidates.sql",
-      "sha256": "4b02d34130154338814b9fe9e985269745236db5d772d0c02e26ec448ab4d15f"
+      "sha256": "290900629bbcd36b0d084f72f4931bdca085a193c792230cf1b239445e57a13e"
     },
     {
       "file": "20261201070000_artist_edit_saved_media.sql",
-      "sha256": "9aff5433965c343932bfb80107491266b36cc930c382a176eaa975a5d7f7cb03"
+      "sha256": "2eb86b741911251d78ccf9b1e00dc2f891ccc98c0b45f19c09ec44277289bada"
     },
     {
       "file": "20261201080000_preserve_published_media_drafts.sql",

@@ -1,3 +1,4 @@
+import { withSentryConfig } from "@sentry/nextjs/config";
 import { resolveDeploymentTarget } from "./lib/deployment-target.mjs";
 import { PHASE_PRODUCTION_SERVER } from "next/constants.js";
 
@@ -21,7 +22,7 @@ if (supabaseUrl) {
   }
 }
 
-export default function nextConfig(phase) {
+function nextConfig(phase) {
   const siteId = process.env.NETLIFY === "true" || process.env.NETLIFY_LOCAL === "true" ? process.env.SITE_ID || "" : "";
   if (phase !== PHASE_PRODUCTION_SERVER && process.env.SYNC_EXCHANGE_DEPLOYMENT_CLASS === "dedicated-staging" &&
       (siteId !== "d8e851a6-ab37-4b0e-9403-9b2c1be65f13" || resolveDeploymentTarget(process.env) !== "production")) {
@@ -50,3 +51,16 @@ export default function nextConfig(phase) {
     }
   };
 }
+
+// Only the private build environment may upload maps. Never expose its token via env or NEXT_PUBLIC_*.
+const buildToken = process.env.SENTRY_AUTH_TOKEN?.trim();
+export default buildToken
+  ? withSentryConfig(nextConfig, {
+      org: "kedlaw-studios",
+      project: "thesyncexchange",
+      authToken: buildToken,
+      telemetry: false,
+      sourcemaps: { upload: true, injectDebugIds: true, delete: true },
+      release: { name: process.env.COMMIT_REF, create: false, finalize: false },
+    })
+  : nextConfig;

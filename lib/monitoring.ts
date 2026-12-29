@@ -16,6 +16,18 @@ export function reportOperationalEvent(event: string, message: string, context?:
 }
 
 export function reportOperationalError(event: string, error: unknown, context?: Record<string, unknown>) {
+  if (process.env.SENTRY_DSN) {
+    void import("@sentry/nextjs").then(sdk => {
+      if (sdk.getClient()) {
+        sdk.logger.error("Application operation failed", { operation: event });
+        sdk.captureException(error instanceof Error ? error : new Error("Operational error"), {
+          tags: { operation: event },
+        });
+      }
+    }).catch(() => {
+      // Retain the existing console fallback even if the monitoring SDK fails.
+    });
+  }
   emitMonitoringPayload({
     event,
     level: "error",

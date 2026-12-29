@@ -2,6 +2,7 @@
 .next-dev
 node_modules
 .env.local
+.env.development.local
 .env
 dist
 coverage

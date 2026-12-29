@@ -12,9 +12,16 @@ test("reporting requires a valid hosted DSN and explicit environment", () => {
   assert.equal(sentryOptions(dsn, "preview").environment, "preview");
 });
 
-test("SDK options suppress sensitive request data, span, log and metric exports", () => {
+test("SDK options limit sensitive data, logs, span attributes and metrics", () => {
   const settings = sentryOptions(dsn, "staging");
-  assert.equal(settings.tracesSampler(), false);
+  assert.equal(settings.tracesSampleRate, 0.1);
+  assert.equal(sentryOptions(dsn, "local").tracesSampleRate, 1);
+  const span = settings.beforeSendSpan({ name:"private", attributes:{"sentry.op":"http.server", headers:"private"}, links:[{data:"private"}] });
+  assert.equal(span.name,"http.server");
+  assert.doesNotMatch(JSON.stringify(span),/private/);
+  const log = settings.beforeSendLog({level:"error",message:"Server request failed",attributes:{token:"private"}});
+  assert.equal(log.message,"Server request failed");
+  assert.doesNotMatch(JSON.stringify(log),/private/);
   assert.equal(settings.beforeSendLog({}), null);
   assert.equal(settings.beforeSendMetric({}), null);
   assert.deepEqual(settings.dataCollection.httpBodies, []);
